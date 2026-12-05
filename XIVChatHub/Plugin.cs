@@ -95,6 +95,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             if (Config.LoadGameHistory)
                 LoadGameHistory();
+            RestoreLastView();
             ChatGui.ChatMessage += OnChatMessage;
         });
         // New emote (or anything) unlocked, or a different character: refresh command suggestions.
@@ -125,6 +126,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi -= ChatWindow.Toggle;
         PluginInterface.UiBuilder.OpenConfigUi -= SettingsWindow.Toggle;
 
+        ChatWindow.SaveOpenDraft();
+        Config.Save();
         ChatFont.Dispose();
         HeaderFont.Dispose();
         AlertSound.Stop();
@@ -357,6 +360,36 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// Pulls every line the game's own chat log is currently holding (everything since you logged
     /// in, up to the game's limit) into ChatHub. Must run on the framework thread.
     /// </summary>
+    /// <summary>After a reload or update, reopen the chat that was open before.</summary>
+    private void RestoreLastView()
+    {
+        var saved = Config.LastView;
+        if (saved.Length < 3 || saved[1] != ':')
+            return;
+        var value = saved[2..];
+        try
+        {
+            switch (saved[0])
+            {
+                case 'c' when Enum.TryParse<ChannelId>(value, out var ch):
+                    Store.Select(ViewKey.Of(ch));
+                    break;
+                case 'w' when value.Contains('@'):
+                    // The conversation may not be in the game's log any more; reopen it anyway.
+                    Store.GetOrCreateThread(value);
+                    Store.Select(ViewKey.OfWhisper(value));
+                    break;
+                case 'p' when int.TryParse(value, out var id) && Pads.Get(id) != null:
+                    Store.Select(ViewKey.OfPad(id));
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Couldn't reopen the last chat");
+        }
+    }
+
     private int LoadGameHistory()
     {
         var logModule = RaptureLogModule.Instance();
@@ -538,10 +571,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (focus == null || !IsInside(focus, chatLog, textInput))
             return; // some other text box (market board search etc.) — leave it alone
 
-        // If you're already typing in XIVChatHub, the game only grabbed the same keystroke
-        // (e.g. "/"): throw its copy away instead of adding it twice ("//").
-        var keepTyped = !ChatWindow.IsTyping;
-
         var typed = "";
         if (textInput != null)
         {
@@ -552,7 +581,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
 
         stage->ClearFocus();
-        ChatWindow.TakeOverInput(keepTyped ? CleanTyped(typed) : "");
+        // XIVChatHub decides whether this keystroke also reached its own box (so "/" is never lost
+        // and never doubled).
+        ChatWindow.TakeOverInput(CleanTyped(typed));
     }
 
     private static AtkComponentTextInput* FindTextInput(AtkUnitBase* addon)

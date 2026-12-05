@@ -33,6 +33,9 @@ public class PadConfig
     public int SoundEffect { get; set; } = 3;
     /// <summary>Only alert when you're not already looking at this pad.</summary>
     public bool AlertOnlyWhenAway { get; set; } = true;
+
+    /// <summary>What you were writing in this pad (kept between sessions).</summary>
+    public string Draft { get; set; } = "";
 }
 
 /// <summary>Live (not saved) state for a pad: unread count and when it last flashed.</summary>

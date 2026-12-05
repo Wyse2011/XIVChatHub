@@ -35,6 +35,9 @@ public class Configuration : IPluginConfiguration
     /// <summary>The Help window has been shown once (it opens by itself the first time).</summary>
     public bool HelpShown { get; set; }
 
+    /// <summary>The chat that was open last ("c:Party", "w:Name@World", "p:3"), reopened after a reload or update.</summary>
+    public string LastView { get; set; } = "";
+
     /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
     public bool ShowInGpose { get; set; } = true;
 

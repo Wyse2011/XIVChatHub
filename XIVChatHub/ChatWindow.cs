@@ -118,10 +118,45 @@ public sealed unsafe class ChatWindow : Window
     public void TakeOverInput(string typed)
     {
         IsOpen = true;
+
+        if (IsTyping)
+        {
+            // You were already typing here. The game grabbed a keystroke too (usually "/").
+            // If our box also got it, skip it; if only the game got it, add it at the cursor.
+            if (!string.IsNullOrEmpty(typed) && !JustTyped(typed))
+                lock (pendingInsertLock) pendingInsert += typed;
+            return;
+        }
+
         if (!string.IsNullOrEmpty(typed))
             input += typed;
         refocusInput = true;
         BringToFront();
+    }
+
+    // Characters the message box itself received recently (to tell whether a key the game
+    // grabbed reached us too).
+    private readonly Queue<(char C, long Tick)> recentChars = new();
+    private readonly Lock pendingInsertLock = new();
+    private string pendingInsert = "";
+
+    private bool JustTyped(string typed)
+    {
+        var now = Environment.TickCount64;
+        lock (recentChars)
+        {
+            while (recentChars.Count > 0 && now - recentChars.Peek().Tick > 400)
+                recentChars.Dequeue();
+            // Every character the game got must have just been typed here too.
+            var recent = recentChars.Select(x => x.C).ToList();
+            foreach (var c in typed)
+            {
+                var i = recent.IndexOf(c);
+                if (i < 0) return false;
+                recent.RemoveAt(i);
+            }
+            return true;
+        }
     }
 
     public void OpenWhisper(string key)
@@ -166,10 +201,14 @@ public sealed unsafe class ChatWindow : Window
                 plugin.Pads.MarkRead(viewingPad);
             if (Store.Selected != lastView)
             {
+                SaveDraft(lastView);
                 lastView = Store.Selected;
+                LoadDraft(lastView);
+                RememberView(lastView);
                 scrollToBottom = true;
                 refocusInput = true;
             }
+            AutosavePadDraft();
 
             ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(0, WideRail ? 4 : 8));
             DrawRail();
@@ -227,7 +266,7 @@ public sealed unsafe class ChatWindow : Window
                 var label = WideRail ? (def.Id == ChannelId.General ? "ALL" : def.Name) : def.Short;
                 var r = RailButton($"ch{def.Id}", label, muted ? $"{def.Name} (muted)" : def.Name,
                     T.ChannelColor(def.Id), selected, unread, false, 0, muted, Store.Mentions(def.Id),
-                    greyed: GposeGreyed(channel: def.Id));
+                    greyed: GposeGreyed(channel: def.Id), draft: HasDraft(view));
 
                 if (r.Clicked)
                     Store.Select(view);
@@ -286,7 +325,8 @@ public sealed unsafe class ChatWindow : Window
                 var accent = pc is { ColorWhisperButton: true } ? pc.Color : T.TellColor;
                 var dmMuted = Config.IsWhisperMuted(t.Key);
                 var r = RailButton($"dm{t.Key}", WhisperLabel(t), dmMuted ? $"{tooltip} (muted)" : tooltip, accent,
-                    selected, t.Unread, alert, t.AlertTick, dmMuted, dragKey: t.Key, greyed: GposeGreyed(whisper: true));
+                    selected, t.Unread, alert, t.AlertTick, dmMuted, dragKey: t.Key, greyed: GposeGreyed(whisper: true),
+                    draft: HasDraft(view));
 
                 if (r.Clicked)
                     Store.Select(view);
@@ -326,7 +366,10 @@ public sealed unsafe class ChatWindow : Window
                         ImGui.EndMenu();
                     }
                     if (ImGui.MenuItem("Close conversation"))
+                    {
                         Store.CloseThread(t.Key);
+                        DiscardDraft(ViewKey.OfWhisper(t.Key));
+                    }
                     ImGui.EndPopup();
                 }
             }
@@ -547,7 +590,8 @@ public sealed unsafe class ChatWindow : Window
     /// </summary>
     private RailResult RailButton(string id, string label, string tooltip, Vector4 accent,
                                   bool selected, int unread, bool alert, long alertTick, bool muted = false,
-                                  int mentions = 0, string? dragKey = null, bool shake = true, bool greyed = false)
+                                  int mentions = 0, string? dragKey = null, bool shake = true, bool greyed = false,
+                                  bool draft = false)
     {
         var dl = ImGui.GetWindowDrawList();
         var start = ImGui.GetCursorScreenPos();
@@ -673,6 +717,19 @@ public sealed unsafe class ChatWindow : Window
                 dl.AddRectFilled(tl, br, U32(T.UnreadBadge), 9f);
                 Txt(dl, tl + new Vector2((badgeW - tsz.X) / 2f, (18f - tsz.Y) / 2f), U32(T.UnreadBadgeText), badge);
             }
+        }
+
+        // Unsent draft waiting here: a small pencil in the bottom-left corner.
+        if (draft)
+        {
+            var pc = wide ? new Vector2(pos.X + size.X - 14f, pos.Y + 4f) : pos + new Vector2(-2f, size.Y - 14f);
+            using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+            {
+                var icon = FontAwesomeIcon.PencilAlt.ToIconString();
+                dl.AddCircleFilled(pc + new Vector2(6f, 6f), 8f, U32(T.RailBackground with { W = 1f }));
+                dl.AddText(ImGui.GetFont(), 12f, pc, U32(T.ActionButton), icon);
+            }
+            tooltip += "\n(unsent draft saved here)";
         }
 
         // Pill on the far left edge: tall when selected, medium on hover, a dot when unread.
@@ -965,7 +1022,10 @@ public sealed unsafe class ChatWindow : Window
                 TogglePin(thread.Key);
             ImGui.SameLine(0, 8);
             if (ImGui.SmallButton("Close"))
+            {
                 Store.CloseThread(thread.Key);
+                DiscardDraft(ViewKey.OfWhisper(thread.Key));
+            }
         }
         else if (currentPad is { } pad)
         {
@@ -1708,7 +1768,7 @@ public sealed unsafe class ChatWindow : Window
             : "This chat can't be sent while in GPose";
         else if (pad != null) hint = $"Message ({PadSendLabel(pad)}) from {pad.Name}";
         else if (thread != null) hint = $"Message @{thread.Name}";
-        else if (def!.Id == ChannelId.General) hint = "Message your active game channel, or type a /command";
+        else if (def!.Id == ChannelId.General) hint = GameActiveChannelHint();
         else if (def.SendPrefix != null) hint = $"Message #{def.Name.ToLowerInvariant().Replace(' ', '-')}";
         else hint = "You can't send messages here — type a /command or pick another channel";
 
@@ -1818,7 +1878,8 @@ public sealed unsafe class ChatWindow : Window
         var submitted = ImGui.InputTextMultiline("##chatinput", ref input, 6000, new Vector2(boxW, boxH),
             ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.CtrlEnterForNewLine |
             ImGuiInputTextFlags.CallbackAlways | ImGuiInputTextFlags.CallbackCompletion |
-            ImGuiInputTextFlags.CallbackHistory | ImGuiInputTextFlags.CallbackEdit,
+            ImGuiInputTextFlags.CallbackHistory | ImGuiInputTextFlags.CallbackEdit |
+            ImGuiInputTextFlags.CallbackCharFilter,
             inputCallback);
         ImGui.EndDisabled();
 
@@ -1986,6 +2047,121 @@ public sealed unsafe class ChatWindow : Window
         return false;
     }
 
+    /// <summary>Remember which chat is open, so a reload or update comes back to it.</summary>
+    private void RememberView(ViewKey view)
+    {
+        var key = view.Pad is { } id ? $"p:{id}"
+            : view.Whisper is { } w ? $"w:{w}"
+            : view.Channel is { } c ? $"c:{c}"
+            : "";
+        if (Config.LastView == key)
+            return;
+        Config.LastView = key;
+        Config.Save();
+    }
+
+    // ------------------------------------------------------------------ drafts
+
+    /// <summary>What you were writing in one chat, and how far through a long post you were.</summary>
+    private sealed class Draft
+    {
+        public string Text = "";
+        public List<string>? PostFinal;
+        public List<string>? PostBodies;
+        public int PostIndex;
+        public string? PostSource;
+        public string PostTypedPrefix = "";
+    }
+
+    private readonly Dictionary<ViewKey, Draft> drafts = new();
+    private long padDraftSavedTick;
+
+    /// <summary>Does this chat have unsent text waiting? (Shown as a pencil on its button.)</summary>
+    private bool HasDraft(ViewKey view)
+    {
+        if (view == Store.Selected) return false;
+        if (drafts.TryGetValue(view, out var d)) return d.Text.Trim().Length > 0;
+        return view.Pad is { } id && (plugin.Pads.Get(id)?.Draft.Trim().Length ?? 0) > 0;
+    }
+
+    private void SaveDraft(ViewKey view)
+    {
+        var text = Logical(input);
+        drafts[view] = new Draft
+        {
+            Text = text,
+            PostFinal = postFinal,
+            PostBodies = postBodies,
+            PostIndex = postIndex,
+            PostSource = postSource,
+            PostTypedPrefix = postTypedPrefix,
+        };
+
+        // Pads keep their draft between sessions.
+        if (view.Pad is { } id && plugin.Pads.Get(id) is { } pad && pad.Draft != text)
+        {
+            pad.Draft = text;
+            Config.Save();
+        }
+    }
+
+    private void LoadDraft(ViewKey view)
+    {
+        // Drop ImGui's copy of the old text so the box shows this chat's draft.
+        ImGuiP.ClearActiveID();
+        suggestions = [];
+        dismissedQuery = null;
+        inputError = null;
+
+        if (drafts.TryGetValue(view, out var d))
+        {
+            input = d.Text;
+            postFinal = d.PostFinal;
+            postBodies = d.PostBodies;
+            postIndex = d.PostIndex;
+            postSource = d.PostSource;
+            postTypedPrefix = d.PostTypedPrefix;
+            return;
+        }
+
+        ClearPost();
+        input = view.Pad is { } id ? plugin.Pads.Get(id)?.Draft ?? "" : "";
+    }
+
+    /// <summary>While writing in a pad, save its draft every few seconds (in case the game closes).</summary>
+    private void AutosavePadDraft()
+    {
+        if (Store.Selected.Pad is not { } id || plugin.Pads.Get(id) is not { } pad)
+            return;
+        var now = Environment.TickCount64;
+        if (now - padDraftSavedTick < 3000)
+            return;
+        padDraftSavedTick = now;
+        var text = Logical(input);
+        if (pad.Draft != text)
+        {
+            pad.Draft = text;
+            Config.Save();
+        }
+    }
+
+    /// <summary>Called when the plugin unloads: keep the open pad's draft.</summary>
+    public void SaveOpenDraft() => SaveDraft(Store.Selected);
+
+    /// <summary>A conversation was closed or a pad deleted: throw its draft away.</summary>
+    private void DiscardDraft(ViewKey view)
+    {
+        drafts.Remove(view);
+        if (lastView != view)
+            return;
+        // It was the open one: don't carry its text into whatever opens next.
+        input = "";
+        ClearPost();
+        lastView = Store.Selected;
+        LoadDraft(lastView);
+        scrollToBottom = true;
+    }
+
     // ------------------------------------------------------------------ alert exceptions
 
     private string ignoreCustom = "";
@@ -2056,7 +2232,8 @@ public sealed unsafe class ChatWindow : Window
             var people = pad.People.Count == 0 ? "nobody yet" : string.Join(", ", pad.People.Select(p => p.Split('@')[0]));
             var tooltip = $"Pad: {pad.Name}\n{people}{(pad.FollowTarget ? " + your target" : "")}";
             var r = RailButton($"pad{pad.Id}", WideRail ? pad.Name : PadShort(pad.Name), tooltip, pad.Color,
-                selected, state.Unread, blinking, state.AlertTick, shake: false, greyed: GposeGreyed(pad: pad));
+                selected, state.Unread, blinking, state.AlertTick, shake: false, greyed: GposeGreyed(pad: pad),
+                draft: HasDraft(view));
 
             if (r.Clicked)
                 Store.Select(view);
@@ -2089,7 +2266,10 @@ public sealed unsafe class ChatWindow : Window
                 if (ImGui.MenuItem("Mark as read")) plugin.Pads.MarkRead(pad.Id);
                 ImGui.Separator();
                 if (ImGui.MenuItem("Delete pad"))
+                {
                     plugin.Pads.Delete(pad.Id);
+                    DiscardDraft(ViewKey.OfPad(pad.Id));
+                }
                 ImGui.EndPopup();
             }
         }
@@ -2441,11 +2621,28 @@ public sealed unsafe class ChatWindow : Window
     {
         switch (data.EventFlag)
         {
+            case ImGuiInputTextFlags.CallbackCharFilter:
+                lock (recentChars)
+                    recentChars.Enqueue(((char)data.EventChar, Environment.TickCount64));
+                return 0; // keep the character
+
             case ImGuiInputTextFlags.CallbackEdit:
                 RewrapBuffer(data, afterEdit: true);
                 break;
 
             case ImGuiInputTextFlags.CallbackAlways:
+                string insert;
+                lock (pendingInsertLock)
+                {
+                    insert = pendingInsert;
+                    pendingInsert = "";
+                }
+                if (insert.Length > 0)
+                {
+                    data.InsertChars(data.CursorPos, insert);
+                    RewrapBuffer(data, afterEdit: true);
+                    break;
+                }
                 if (Math.Abs(wrapWidthApplied - wrapWidth) > 0.5f)
                     RewrapBuffer(data, afterEdit: false);
                 else
@@ -2719,6 +2916,43 @@ public sealed unsafe class ChatWindow : Window
 
         // ALL sends to the game's active channel, so match that.
         return GameActiveChannelColor() ?? T.InputText;
+    }
+
+    /// <summary>ALL's placeholder: name the game channel your message will go to.</summary>
+    private string GameActiveChannelHint()
+    {
+        var shell = FFXIVClientStructs.FFXIV.Client.UI.Shell.RaptureShellModule.Instance();
+        if (shell == null)
+            return "Message your active game channel, or type a /command";
+        if (shell->ChatType == 0)
+            return "Message your current tell";
+        var ch = GameActiveChannel();
+        if (ch is not { } id)
+            return "Message your active game channel, or type a /command";
+        var def = Channels.Get(id);
+        return $"Message #{def.Name.ToLowerInvariant().Replace(' ', '-')}";
+    }
+
+    /// <summary>The game channel its own chat box is set to (null for tells or unknown).</summary>
+    private ChannelId? GameActiveChannel()
+    {
+        var shell = FFXIVClientStructs.FFXIV.Client.UI.Shell.RaptureShellModule.Instance();
+        if (shell == null)
+            return null;
+        return shell->ChatType switch
+        {
+            1 => ChannelId.Say,
+            2 => ChannelId.Party,
+            3 => ChannelId.Alliance,
+            4 => ChannelId.Yell,
+            5 => ChannelId.Shout,
+            6 => ChannelId.FreeCompany,
+            7 => ChannelId.PvPTeam,
+            8 => ChannelId.Novice,
+            >= 9 and <= 16 => ChannelId.Cwls1 + (shell->ChatType - 9),
+            >= 19 and <= 26 => ChannelId.Ls1 + (shell->ChatType - 19),
+            _ => null,
+        };
     }
 
     /// <summary>The colour of the channel the game's own chat box is set to, if known.</summary>
