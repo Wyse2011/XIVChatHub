@@ -131,7 +131,8 @@ public sealed unsafe class ChatWindow : Window
         if (!string.IsNullOrEmpty(typed))
             input += typed;
         refocusInput = true;
-        BringToFront();
+        if (!Config.StayBehindOtherWindows)
+            BringToFront();
     }
 
     // Characters the message box itself received recently (to tell whether a key the game
@@ -176,6 +177,11 @@ public sealed unsafe class ChatWindow : Window
 
         // Locked: no moving, no resizing.
         Flags = Config.LockWindow ? BaseFlags | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize : BaseFlags;
+
+        // Like the game's own chat log: stay underneath other windows (Lifestream's buttons and
+        // the like) even while you're typing or clicking in it.
+        if (Config.StayBehindOtherWindows)
+            Flags |= ImGuiWindowFlags.NoBringToFrontOnFocus;
 
         // Finished dragging with the Move handle: let ImGui own the position again.
         if (!movingWindow)
@@ -1198,7 +1204,9 @@ public sealed unsafe class ChatWindow : Window
         var words = rule != null && rule.Highlight != HighlightStyle.MessageOnly && e.Alert.Hits.Count > 0;
         var hasAt = e.Text.IndexOf(AutoTranslate.Open) >= 0;
         // Our own renderer handles outlines, alert word highlights and auto-translate colouring.
-        var custom = ActiveOutline != null || words || hasAt;
+        var hasLink = Config.ClickableLinks &&
+                      (e.Text.Contains("http", StringComparison.OrdinalIgnoreCase) || e.Text.Contains("www.", StringComparison.OrdinalIgnoreCase));
+        var custom = ActiveOutline != null || words || hasAt || hasLink;
 
         if (rule == null && !custom)
         {
@@ -1238,7 +1246,30 @@ public sealed unsafe class ChatWindow : Window
     }
 
     // Piece kinds for the word renderer.
-    private const byte KindNormal = 0, KindAlert = 1, KindAutoTranslate = 2;
+    private const byte KindNormal = 0, KindAlert = 1, KindAutoTranslate = 2, KindLink = 3;
+
+    /// <summary>Web addresses: http(s)://… or www.…</summary>
+    private static readonly System.Text.RegularExpressions.Regex LinkRegex = new(
+        @"\b(?:https?://|www\.)[^\s<>""]+",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>Link spans in the text, with trailing punctuation (". , ) ! ?") left off.</summary>
+    private static IEnumerable<(int Start, int Length, string Url)> Links(string text)
+    {
+        foreach (System.Text.RegularExpressions.Match m in LinkRegex.Matches(text))
+        {
+            var v = m.Value;
+            while (v.Length > 0 && ".,;:!?'\")]}".Contains(v[^1]))
+            {
+                // Keep a closing bracket that has its opening partner inside the link (wiki links).
+                if (v[^1] == ')' && v.Count(ch => ch == '(') >= v.Count(ch => ch == ')')) break;
+                v = v[..^1];
+            }
+            if (v.Length < 8) continue;
+            var url = v.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? "https://" + v : v;
+            yield return (m.Index, v.Length, url);
+        }
+    }
 
     /// <summary>What each character is: normal, part of an alert match, or inside an auto-translate phrase.</summary>
     private static byte[] Kinds(string text, List<AlertHit> hits)
@@ -1257,6 +1288,11 @@ public sealed unsafe class ChatWindow : Window
         foreach (var h in hits)
             for (var k = h.Start; k < Math.Min(text.Length, h.Start + h.Length); k++)
                 kinds[k] = KindAlert;
+        // …except inside a web link, which stays one clickable piece.
+        if (text.Contains("http", StringComparison.OrdinalIgnoreCase) || text.Contains("www.", StringComparison.OrdinalIgnoreCase))
+            foreach (var (start, length, _) in Links(text))
+                for (var k = start; k < start + length; k++)
+                    kinds[k] = KindLink;
         return kinds;
     }
 
@@ -1292,6 +1328,28 @@ public sealed unsafe class ChatWindow : Window
                 line++;
                 x = 0;
             }
+
+            // A single piece wider than the whole line (a long link): break it by characters.
+            if (!isSpace && w > width && width > 20f)
+            {
+                var rest = piece;
+                while (rest.Length > 0)
+                {
+                    var n = 1;
+                    while (n < rest.Length && ImGui.CalcTextSize(rest[..(n + 1)], false, -1f).X <= width - x) n++;
+                    var part = rest[..n];
+                    placed.Add((part, kind, x, line));
+                    rest = rest[n..];
+                    x += ImGui.CalcTextSize(part, false, -1f).X;
+                    if (rest.Length > 0)
+                    {
+                        line++;
+                        x = 0;
+                    }
+                }
+                continue;
+            }
+
             placed.Add((piece, kind, x, line));
             x += w;
         }
@@ -1340,6 +1398,9 @@ public sealed unsafe class ChatWindow : Window
                         if (!char.IsWhiteSpace(piece[0]))
                             Txt(dl, p, T.AutoTranslateColor, piece);
                         break;
+                    case KindLink:
+                        DrawLinkPiece(dl, p, text, piece, color);
+                        break;
                     default:
                         Txt(dl, p, color, piece);
                         break;
@@ -1349,6 +1410,53 @@ public sealed unsafe class ChatWindow : Window
 
         // Reserve the space (and give hover/right-click something to hit).
         ImGui.Dummy(size);
+    }
+
+    /// <summary>One piece of a web link: underlined, and (if enabled) clickable.</summary>
+    private void DrawLinkPiece(ImDrawListPtr dl, Vector2 p, string text, string piece, Vector4 normalColor)
+    {
+        var sz = ImGui.CalcTextSize(piece, false, -1f);
+        if (!Config.ClickableLinks)
+        {
+            Txt(dl, p, normalColor, piece);
+            return;
+        }
+
+        var col = T.LinkColor;
+        var hovered = ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(p, p + sz);
+        if (hovered)
+            col = Vector4.Lerp(col, Vector4.One, 0.35f) with { W = col.W };
+        Txt(dl, p, col, piece);
+        dl.AddLine(p + new Vector2(0, sz.Y - 1f), p + new Vector2(sz.X, sz.Y - 1f), U32(col), 1f);
+
+        if (!hovered)
+            return;
+        // Which link is this? (A long link may be split over several lines.)
+        string? url = null;
+        foreach (var (start, length, u) in Links(text))
+            if (text.AsSpan(start, length).IndexOf(piece.AsSpan()) >= 0) { url = u; break; }
+        if (url == null)
+            return;
+
+        ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        ImGui.SetTooltip($"{url}\nClick to open in your browser · Shift+click to copy");
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            if (ImGui.GetIO().KeyShift)
+            {
+                ImGui.SetClipboardText(url);
+                Plugin.Notifications.AddNotification(new Dalamud.Interface.ImGuiNotification.Notification
+                {
+                    Content = "Link copied.",
+                    Type = Dalamud.Interface.ImGuiNotification.NotificationType.Info,
+                });
+            }
+            else
+            {
+                try { Dalamud.Utility.Util.OpenLink(url); }
+                catch (Exception ex) { Plugin.Log.Warning(ex, "Couldn't open link"); }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ outlined text

@@ -81,12 +81,17 @@ public sealed class SettingsWindow : Window
         Section("Window");
         changed |= Checkbox("Open XIVChatHub when the plugin loads", c.OpenOnLoad, v => c.OpenOnLoad = v);
         changed |= Checkbox("Lock the chat window (no moving or resizing)", c.LockWindow, v => c.LockWindow = v);
+        changed |= Checkbox("Keep the chat behind other plugin windows", c.StayBehindOtherWindows, v => c.StayBehindOtherWindows = v);
+        Help("Like the game's own chat: windows and buttons from other plugins (Lifestream, etc.) stay on top, " +
+             "even while you're typing here. Untick to bring the chat to the front when you use it.");
         Help("Also: the lock button in the bottom-left corner of the chat window, or /xivchathub lock.");
         changed |= Checkbox("Hide the game's chat log while XIVChatHub is open", c.HideVanillaChat, v => c.HideVanillaChat = v);
         changed |= Checkbox("Enter, / and Reply type in XIVChatHub instead of the game's chat box", c.EnterOpensChatHub, v => c.EnterOpensChatHub = v);
         Help("Whenever XIVChatHub is open (or the game's chat is hidden): when the game would open its own " +
              "chat box, XIVChatHub takes the typing instead, including a \"/\" you just pressed.");
         changed |= Checkbox("Suggest commands as I type \"/\"", c.CommandAutocomplete, v => c.CommandAutocomplete = v);
+        changed |= Checkbox("Make web links clickable (opens your browser)", c.ClickableLinks, v => c.ClickableLinks = v);
+        Help("Links are underlined; hover to see the full address before clicking. Shift+click copies it instead.");
         Help("Game commands and commands from your installed plugins, with what each one does.");
 
         Section("GPose");
@@ -941,6 +946,7 @@ public sealed class SettingsWindow : Window
         changed |= Color("Other (battle, loot, …)", t.OtherColor, v => t.OtherColor = v);
         changed |= Color("Spelling mistakes", t.SpellError, v => t.SpellError = v);
         changed |= Color("Auto-translate phrases", t.AutoTranslateColor, v => t.AutoTranslateColor = v);
+        changed |= Color("Web links", t.LinkColor, v => t.LinkColor = v);
 
         Section("Channels");
         foreach (var def in Channels.All)

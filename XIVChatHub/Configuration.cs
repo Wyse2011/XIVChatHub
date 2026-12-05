@@ -38,6 +38,12 @@ public class Configuration : IPluginConfiguration
     /// <summary>The chat that was open last ("c:Party", "w:Name@World", "p:3"), reopened after a reload or update.</summary>
     public string LastView { get; set; } = "";
 
+    /// <summary>Web links in chat can be clicked to open them in your browser.</summary>
+    public bool ClickableLinks { get; set; } = true;
+
+    /// <summary>Keep the chat window underneath other plugins' windows (Lifestream etc.), like the game's chat.</summary>
+    public bool StayBehindOtherWindows { get; set; } = true;
+
     /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
     public bool ShowInGpose { get; set; } = true;
 
