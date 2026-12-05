@@ -189,63 +189,143 @@ public sealed unsafe class ChatWindow : Window
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, T.MainBackground);
-
-        if (coveredByGame && Config.GameOverlap == GameOverlapMode.Fade && !IsTyping)
-        {
-            ImGui.PushStyleVar(ImGuiStyleVar.Alpha, Math.Clamp(Config.GameOverlapOpacity, 0.05f, 1f));
-            fadedThisFrame = true;
-        }
     }
 
     public override void PostDraw()
     {
         ImGui.PopStyleColor();
         ImGui.PopStyleVar();
-        if (fadedThisFrame)
-        {
-            ImGui.PopStyleVar();
-            fadedThisFrame = false;
-        }
+        LetGameWindowsShowOnTop();
     }
 
     // ------------------------------------------------------------------ game windows on top
 
-    // Where the chat was last frame (screen coordinates).
+    // Where the chat was last frame (screen coordinates), and its ImGui window.
     private Vector2 lastWinMin, lastWinMax;
-    private bool coveredByGame;
-    private bool fadedThisFrame;
-    private long coveredCheckedTick;
+    private ImGuiWindow* chatRootWindow;
 
     /// <summary>
-    /// The game's map, inventory and other windows are drawn underneath every plugin. When one is
-    /// open over the chat, hide the chat (or fade it) so the game window can be used.
+    /// Plugins are drawn over the whole game UI, so the game's map, inventory etc. would sit under
+    /// the chat. To put them "in front": cut their rectangles out of everything the chat drew this
+    /// frame, and let the mouse through there.
     /// </summary>
-    public override bool DrawConditions()
+    private void LetGameWindowsShowOnTop()
     {
-        if (Config.GameOverlap == GameOverlapMode.Nothing || lastWinMax == Vector2.Zero)
+        if (!Config.GameWindowsOnTop || chatRootWindow == null || lastWinMax == Vector2.Zero)
+            return;
+
+        List<(Vector2 Min, Vector2 Max, string Name)> holes;
+        try { holes = GameWindows.Overlapping(lastWinMin, lastWinMax); }
+        catch { return; }
+
+        var mouse = ImGui.GetMousePos();
+        (Vector2 Min, Vector2 Max)? mouseHole = null;
+        foreach (var h in holes)
+            if (mouse.X >= h.Min.X && mouse.X < h.Max.X && mouse.Y >= h.Min.Y && mouse.Y < h.Max.Y)
+            {
+                mouseHole = (h.Min, h.Max);
+                break;
+            }
+
+        var ctx = ImGui.GetCurrentContext();
+        ref var windows = ref ctx.Windows;
+        for (var i = 0; i < windows.Size; i++)
         {
-            coveredByGame = false;
-            return true;
+            var w = windows[i];
+            if (w.IsNull || w.Handle->RootWindow != chatRootWindow || w.Handle->Active == 0)
+                continue;
+
+            if (holes.Count > 0)
+                CutHoles(w.Handle->DrawList, holes);
+
+            // The mouse is over a game window: let the click/scroll go to the game.
+            if (mouseHole is { } mh)
+                ImGuiP.SetWindowHitTestHole(w, mh.Min, mh.Max - mh.Min);
+            else
+                w.Handle->HitTestHoleSize = default;
+        }
+    }
+
+    /// <summary>Removes the hole rectangles from every draw command's clip rectangle.</summary>
+    private static void CutHoles(ImDrawList* list, List<(Vector2 Min, Vector2 Max, string Name)> holes)
+    {
+        if (list == null)
+            return;
+        var dl = new ImDrawListPtr(list);
+        ref var cmds = ref dl.CmdBuffer;
+        var n = cmds.Size;
+        if (n == 0)
+            return;
+
+        var original = new ImDrawCmd[n];
+        for (var i = 0; i < n; i++)
+            original[i] = cmds[i];
+
+        var result = new List<ImDrawCmd>(n + 8);
+        var pieces = new List<Vector4>(8);
+        var next = new List<Vector4>(8);
+        foreach (var cmd in original)
+        {
+            if (cmd.UserCallback != null)
+            {
+                result.Add(cmd);
+                continue;
+            }
+
+            pieces.Clear();
+            pieces.Add(cmd.ClipRect);
+            foreach (var h in holes)
+            {
+                next.Clear();
+                foreach (var r in pieces)
+                    Subtract(r, h.Min, h.Max, next);
+                (pieces, next) = (next, pieces);
+                if (pieces.Count == 0)
+                    break;
+            }
+
+            foreach (var r in pieces)
+            {
+                var c = cmd;
+                c.ClipRect = r;
+                result.Add(c);
+            }
         }
 
-        var now = Environment.TickCount64;
-        if (now - coveredCheckedTick > 100)
+        if (result.Count == 0)
         {
-            coveredCheckedTick = now;
-            try { coveredByGame = GameWindows.Overlapping(lastWinMin, lastWinMax).Count > 0; }
-            catch { coveredByGame = false; }
+            // Everything is covered: keep one empty command so the list stays valid.
+            var c = original[0];
+            c.ElemCount = 0;
+            result.Add(c);
         }
 
-        // Typing (or about to): always show, on top, so you can see what you write.
-        if (IsTyping || refocusInput)
-            return true;
-        return !(coveredByGame && Config.GameOverlap == GameOverlapMode.Hide);
+        cmds.Resize(result.Count);
+        for (var i = 0; i < result.Count; i++)
+            cmds.Ref(i) = result[i];
+    }
+
+    /// <summary>Rectangle r (x1, y1, x2, y2) minus a hole, as up to four rectangles.</summary>
+    private static void Subtract(Vector4 r, Vector2 hMin, Vector2 hMax, List<Vector4> output)
+    {
+        if (hMin.X >= r.Z || hMax.X <= r.X || hMin.Y >= r.W || hMax.Y <= r.Y)
+        {
+            output.Add(r);
+            return;
+        }
+        if (hMin.Y > r.Y) output.Add(new Vector4(r.X, r.Y, r.Z, hMin.Y));             // above
+        if (hMax.Y < r.W) output.Add(new Vector4(r.X, hMax.Y, r.Z, r.W));             // below
+        var top = MathF.Max(r.Y, hMin.Y);
+        var bottom = MathF.Min(r.W, hMax.Y);
+        if (hMin.X > r.X) output.Add(new Vector4(r.X, top, hMin.X, bottom));          // left
+        if (hMax.X < r.Z) output.Add(new Vector4(hMax.X, top, r.Z, bottom));          // right
     }
 
     public override void Draw()
     {
         lastWinMin = ImGui.GetWindowPos();
         lastWinMax = lastWinMin + ImGui.GetWindowSize();
+        chatRootWindow = ImGuiP.GetCurrentWindow().Handle;
         lock (Store.Lock)
         {
             // Whatever is on screen counts as read.

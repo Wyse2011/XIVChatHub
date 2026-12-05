@@ -44,11 +44,11 @@ public class Configuration : IPluginConfiguration
     /// <summary>Keep the chat window underneath other plugins' windows (Lifestream etc.), like the game's chat.</summary>
     public bool StayBehindOtherWindows { get; set; } = true;
 
-    /// <summary>What the chat does when a game window (map, inventory…) is opened on top of it.</summary>
-    public GameOverlapMode GameOverlap { get; set; } = GameOverlapMode.Hide;
-
-    /// <summary>How see-through the chat gets in <see cref="GameOverlapMode.Fade"/> (0–1).</summary>
-    public float GameOverlapOpacity { get; set; } = 0.25f;
+    /// <summary>
+    /// Game windows (map, inventory…) show on top of the chat: the chat isn't drawn where they
+    /// are, and clicks there go to the game.
+    /// </summary>
+    public bool GameWindowsOnTop { get; set; } = true;
 
     /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
     public bool ShowInGpose { get; set; } = true;
@@ -230,12 +230,3 @@ public enum WhisperLabelMode
     Nickname,
 }
 
-public enum GameOverlapMode
-{
-    /// <summary>Step aside completely until the game window closes or moves away (comes back while typing).</summary>
-    Hide,
-    /// <summary>Turn see-through.</summary>
-    Fade,
-    /// <summary>Stay as is (covers the game window).</summary>
-    Nothing,
-}
