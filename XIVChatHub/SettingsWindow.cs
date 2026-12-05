@@ -89,6 +89,47 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Suggest commands as I type \"/\"", c.CommandAutocomplete, v => c.CommandAutocomplete = v);
         Help("Game commands and commands from your installed plugins, with what each one does.");
 
+        Section("GPose");
+        if (Checkbox("Show XIVChatHub in GPose", c.ShowInGpose, v => c.ShowInGpose = v))
+        {
+            changed = true;
+            plugin.ApplyGposeVisibility();
+        }
+        if (c.ShowInGpose)
+        {
+            ImGui.TextWrapped("Chats you untick below are greyed out in GPose and their message box is locked " +
+                              "(you can still read them). Tells are blocked by default.");
+            if (ImGui.BeginTable("##gpose", 3, ImGuiTableFlags.SizingStretchSame))
+            {
+                var keys = new List<(string Key, string Name)> { (AlertRule.TellChannel, "Tells") };
+                keys.AddRange(Channels.All.Where(d => d.Id is not ChannelId.General and not ChannelId.System)
+                                          .Select(d => (d.Id.ToString(), d.Name)));
+                foreach (var (key, name) in keys)
+                {
+                    ImGui.TableNextColumn();
+                    var works = !c.GposeBlocked!.Contains(key);
+                    if (ImGui.Checkbox($"{name}##gp{key}", ref works))
+                    {
+                        if (works) c.GposeBlocked.Remove(key); else c.GposeBlocked.Add(key);
+                        changed = true;
+                    }
+                }
+                ImGui.EndTable();
+            }
+            ImGui.TextDisabled("Ticked = works in GPose.");
+        }
+
+        Section("Long messages");
+        changed |= Checkbox("Number the parts of long posts (1/3)", c.NumberParts, v => c.NumberParts = v);
+        Help("Posts longer than one chat message are split into parts; Enter sends the next part each time.");
+        var lines = c.MaxInputLines;
+        ImGui.SetNextItemWidth(160);
+        if (ImGui.SliderInt("Message box grows up to (lines)", ref lines, 1, 20))
+        {
+            c.MaxInputLines = lines;
+            changed = true;
+        }
+
         Section("History");
         changed |= Checkbox("Load the game's existing chat log when XIVChatHub starts", c.LoadGameHistory, v => c.LoadGameHistory = v);
         if (ImGui.Button("Reload history from the game now"))

@@ -100,6 +100,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Framework.Update += OnFrameworkUpdate;
 
         ChatWindow.IsOpen = Config.OpenOnLoad;
+        ApplyGposeVisibility();
     }
 
     public void Dispose()
@@ -123,6 +124,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // Hand the chat log back to the game. Must happen on the game thread.
         Framework.RunOnFrameworkThread(RestoreVanillaChat).Wait();
     }
+
+    /// <summary>Dalamud hides plugin windows in GPose unless told not to.</summary>
+    public void ApplyGposeVisibility() => PluginInterface.UiBuilder.DisableGposeUiHide = Config.ShowInGpose;
 
     private void OnCommand(string command, string args)
     {

@@ -32,6 +32,21 @@ public class Configuration : IPluginConfiguration
     public string? NicknameFor(string key) =>
         WhisperNicknames.TryGetValue(key.ToLowerInvariant(), out var n) && !string.IsNullOrWhiteSpace(n) ? n : null;
 
+    /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
+    public bool ShowInGpose { get; set; } = true;
+
+    /// <summary>
+    /// Chats that can't be sent while in GPose (ChannelId names, plus "Tell"). Null until first
+    /// load, then defaults to tells only. You can change it in Settings → General → GPose.
+    /// </summary>
+    public HashSet<string>? GposeBlocked { get; set; }
+
+    /// <summary>Number the parts of long posts " (1/3)".</summary>
+    public bool NumberParts { get; set; } = true;
+
+    /// <summary>How many lines the message box grows to before it scrolls.</summary>
+    public int MaxInputLines { get; set; } = 8;
+
     /// <summary>Lock the chat window so it can't be moved or resized.</summary>
     public bool LockWindow { get; set; }
 
@@ -141,6 +156,7 @@ public class Configuration : IPluginConfiguration
     public void ApplyDefaults()
     {
         HiddenInAll ??= new HashSet<string>(ChatKinds.DefaultHiddenKeys);
+        GposeBlocked ??= new HashSet<string> { AlertRule.TellChannel };
     }
 
     /// <summary>Should a line of this type and text appear in the ALL feed?</summary>

@@ -93,6 +93,7 @@ public sealed unsafe class ChatWindow : Window
     /// </summary>
     public void InsertText(string text, bool isCommand)
     {
+        input = Logical(input);
         if (isCommand)
         {
             var rest = input;
@@ -225,7 +226,8 @@ public sealed unsafe class ChatWindow : Window
                 var muted = Config.IsMuted(def.Id);
                 var label = WideRail ? (def.Id == ChannelId.General ? "ALL" : def.Name) : def.Short;
                 var r = RailButton($"ch{def.Id}", label, muted ? $"{def.Name} (muted)" : def.Name,
-                    T.ChannelColor(def.Id), selected, unread, false, 0, muted, Store.Mentions(def.Id));
+                    T.ChannelColor(def.Id), selected, unread, false, 0, muted, Store.Mentions(def.Id),
+                    greyed: GposeGreyed(channel: def.Id));
 
                 if (r.Clicked)
                     Store.Select(view);
@@ -284,7 +286,7 @@ public sealed unsafe class ChatWindow : Window
                 var accent = pc is { ColorWhisperButton: true } ? pc.Color : T.TellColor;
                 var dmMuted = Config.IsWhisperMuted(t.Key);
                 var r = RailButton($"dm{t.Key}", WhisperLabel(t), dmMuted ? $"{tooltip} (muted)" : tooltip, accent,
-                    selected, t.Unread, alert, t.AlertTick, dmMuted, dragKey: t.Key);
+                    selected, t.Unread, alert, t.AlertTick, dmMuted, dragKey: t.Key, greyed: GposeGreyed(whisper: true));
 
                 if (r.Clicked)
                     Store.Select(view);
@@ -541,7 +543,7 @@ public sealed unsafe class ChatWindow : Window
     /// </summary>
     private RailResult RailButton(string id, string label, string tooltip, Vector4 accent,
                                   bool selected, int unread, bool alert, long alertTick, bool muted = false,
-                                  int mentions = 0, string? dragKey = null, bool shake = true)
+                                  int mentions = 0, string? dragKey = null, bool shake = true, bool greyed = false)
     {
         var dl = ImGui.GetWindowDrawList();
         var start = ImGui.GetCursorScreenPos();
@@ -598,6 +600,14 @@ public sealed unsafe class ChatWindow : Window
         {
             fill = T.ButtonIdle;
             textCol = muted ? accent with { W = accent.W * 0.35f } : accent;
+        }
+
+        // Greyed out (e.g. tells while in GPose): still clickable to read, but faded.
+        if (greyed)
+        {
+            fill = fill with { W = fill.W * 0.35f };
+            textCol = textCol with { W = textCol.W * 0.4f };
+            tooltip += "\n(can't send this while in GPose; you can still read it)";
         }
 
         dl.AddRectFilled(pos, pos + size, U32(fill), rounding);
@@ -871,7 +881,7 @@ public sealed unsafe class ChatWindow : Window
         if (currentPad != null)
             DrawPadToolbar(currentPad);
 
-        var inputHeight = ImGui.GetTextLineHeight() + 16f /* frame padding */ + 14f /* margins */;
+        var inputHeight = InputAreaHeight();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(16, 8));
         if (ImGui.BeginChild("##messages", new Vector2(0, -inputHeight), false, ImGuiWindowFlags.AlwaysUseWindowPadding))
         {
@@ -1522,30 +1532,234 @@ public sealed unsafe class ChatWindow : Window
     // Input box + spell check
     // =====================================================================================
 
+    // ------------------------------------------------------------------ message box state
+
+    // The message box wraps text itself: it inserts "soft" line breaks (\r\n) that are never sent.
+    // Real line breaks (Shift/Ctrl+Enter) are plain \n and start a new paragraph / part.
+    private const string SoftBreak = "\r\n";
+    private float wrapWidth = 300f;
+    private float wrapWidthApplied = -1f;
+    private bool barVisible;
+
+    // A long post being sent part by part.
+    private List<string>? postFinal;      // the parts as they'll be sent (with " (1/3)")
+    private List<string>? postBodies;     // the same parts without markers (shown in the box)
+    private int postIndex;
+    private string? postSource;           // the box text when the post was planned (to spot edits)
+    private string postTypedPrefix = "";  // a /command typed in front, kept on what's left
+
+    private string? inputError;
+    private long inputErrorTick;
+
+    /// <summary>The message box text without soft wraps (what will actually be sent).</summary>
+    private static string Logical(string s) => SoftWrap.Logical(s);
+
+    private int lastHardBreaks;
+    private int lastCursorChar;
+
+    private void ShowInputError(string message)
+    {
+        inputError = message;
+        inputErrorTick = Environment.TickCount64;
+    }
+
+    private void ClearPost()
+    {
+        postFinal = null;
+        postBodies = null;
+        postIndex = 0;
+        postSource = null;
+        postTypedPrefix = "";
+    }
+
+    /// <summary>Wraps text to the box width with soft breaks (needs the chat font pushed).</summary>
+    private string Wrap(string logical) => SoftWrap.Wrap(logical, t => ImGui.CalcTextSize(t).X, wrapWidth);
+
+    private static int CharIndex(ReadOnlySpan<byte> bytes, int byteIndex) =>
+        System.Text.Encoding.UTF8.GetCharCount(bytes[..Math.Clamp(byteIndex, 0, bytes.Length)]);
+
+    private static int ByteIndex(string s, int charIndex) =>
+        System.Text.Encoding.UTF8.GetByteCount(s.AsSpan(0, Math.Clamp(charIndex, 0, s.Length)));
+
+    /// <summary>Re-wraps the box's own buffer while you type, keeping the cursor in the same place.</summary>
+    private void RewrapBuffer(ImGuiInputTextCallbackDataPtr data, bool afterEdit)
+    {
+        var bytes = data.BufTextSpan;
+        var raw = System.Text.Encoding.UTF8.GetString(bytes);
+        var cursor = CharIndex(bytes, data.CursorPos);
+
+        var (logical, logicalCursor) = SoftWrap.Repair(raw, cursor, afterEdit ? lastHardBreaks : int.MaxValue);
+        var wrapped = Wrap(logical);
+        wrapWidthApplied = wrapWidth;
+        lastHardBreaks = SoftWrap.HardBreaks(logical);
+        if (wrapped == raw)
+            return;
+
+        var newCursor = SoftWrap.MapCursor(wrapped, logicalCursor);
+        data.DeleteChars(0, data.BufTextLen);
+        data.InsertChars(0, wrapped);
+        var cb = ByteIndex(wrapped, newCursor);
+        data.CursorPos = cb;
+        data.SelectionStart = data.SelectionEnd = cb;
+        lastCursorChar = newCursor;
+    }
+
+    /// <summary>Height of the message box area (box + status bar + margins), for laying out the chat above it.</summary>
+    private float InputAreaHeight()
+    {
+        var lineH = ImGui.GetTextLineHeight();
+        var lines = Math.Clamp(input.Count(c => c == '\n') + 1, 1, Math.Max(1, Config.MaxInputLines));
+        var box = lines * lineH + 16f;
+        return box + (barVisible ? lineH + 10f : 0f) + 14f;
+    }
+
+    /// <summary>What a message would be sent as: the command put in front of every part, and the text.</summary>
+    private (string Prefix, string Body, bool Chunkable, string TypedPrefix)? PlanSend(string text, ChannelDef? def, WhisperThread? thread, PadConfig? pad)
+    {
+        text = text.Trim();
+        if (text.StartsWith('/'))
+        {
+            var space = text.IndexOfAny([' ', '\n']);
+            var cmd = space < 0 ? text : text[..space];
+            var rest = space < 0 ? "" : text[(space + 1)..].TrimStart();
+            var lower = cmd.ToLowerInvariant();
+
+            if (CommandChannels.ContainsKey(lower) || lower is "/em" or "/emote" or "/e" or "/echo" or "/r" or "/reply")
+                return (cmd + " ", rest, true, cmd + " ");
+
+            if (lower is "/t" or "/tell")
+            {
+                // Target: "<t>", "First Last" or "First Last@World".
+                var words = rest.Split(' ', 3);
+                int take;
+                if (words.Length > 0 && words[0].StartsWith('<')) take = 1;
+                else if (words.Length > 0 && words[0].Contains('@')) take = 1;
+                else take = Math.Min(2, words.Length);
+                var target = string.Join(' ', words.Take(take));
+                var body = string.Join(' ', words.Skip(take));
+                var prefix = $"{cmd} {target} ";
+                return (prefix, body, true, prefix);
+            }
+
+            // Any other command (/gs, /xlsettings…) is sent once, as typed.
+            return (text, "", false, "");
+        }
+
+        if (pad != null) return (PadSendPrefix(pad), text, true, "");
+        if (thread != null) return ($"/tell {thread.Key} ", text, true, "");
+        if (def?.SendPrefix != null) return (def.SendPrefix, text, true, "");
+        return null;
+    }
+
+    // ------------------------------------------------------------------ message box
+
     private void DrawInput(ViewKey view, WhisperThread? thread)
     {
         var def = view.Channel.HasValue ? Channels.Get(view.Channel.Value) : null;
         var pad = currentPad;
-        var canSend = thread != null || pad != null || def?.SendPrefix != null;
+
+        // GPose: some kinds of chat can't be sent. Show the box, but locked, with a note.
+        var gposeBlocked = Plugin.ClientState.IsGPosing && !CanSendInGpose(def, thread, pad);
 
         string hint;
-        if (pad != null) hint = $"Message ({PadSendLabel(pad)}) from {pad.Name}";
+        if (gposeBlocked) hint = thread != null || (pad?.SendTo.StartsWith("tell:") ?? false)
+            ? "Tells can't be sent while in GPose"
+            : "This chat can't be sent while in GPose";
+        else if (pad != null) hint = $"Message ({PadSendLabel(pad)}) from {pad.Name}";
         else if (thread != null) hint = $"Message @{thread.Name}";
         else if (def!.Id == ChannelId.General) hint = "Message your active game channel, or type a /command";
         else if (def.SendPrefix != null) hint = $"Message #{def.Name.ToLowerInvariant().Replace(' ', '-')}";
         else hint = "You can't send messages here — type a /command or pick another channel";
 
+        var logical = Logical(input);
+        var plan = PlanSend(logical, def, thread, pad);
+
+        // ---- status bar above the box: errors, or progress through a long post
+        string? barText = null;
+        Vector4 barColor = T.MutedText;
+        var showCancel = false;
+        List<string>? previewParts = null;
+        if (inputError != null && Environment.TickCount64 - inputErrorTick < 6000)
+        {
+            barText = inputError;
+            barColor = T.SpellError;
+        }
+        else if (postFinal != null && postSource == logical.Trim())
+        {
+            barText = $"Long post: part {postIndex + 1} of {postFinal.Count} is next. Press Enter to send it.";
+            barColor = T.ActionButton;
+            showCancel = true;
+            previewParts = postFinal.Skip(postIndex).ToList();
+        }
+        else if (plan is { Chunkable: true } pl && pl.Body.Length > 0)
+        {
+            var parts = Chunker.SplitDetailed(pl.Body, Chunker.Bytes(pl.Prefix), Config.NumberParts).Final;
+            if (parts.Count > 1)
+            {
+                barText = $"Long post: it will be sent in {parts.Count} parts. Enter sends part 1, then Enter again for each next part.";
+                previewParts = parts;
+            }
+        }
+        if (barText == null)
+            inputError = null;
+        barVisible = barText != null;
+
+        if (barText != null)
+        {
+            ImGui.SetCursorPos(ImGui.GetCursorPos() + new Vector2(18, 4));
+            Label(barColor, barText);
+            if (previewParts != null && ImGui.IsItemHovered())
+            {
+                ImGui.BeginTooltip();
+                ImGui.PushTextWrapPos(ImGui.GetFontSize() * 30f);
+                for (var i = 0; i < previewParts.Count; i++)
+                {
+                    ImGui.TextColored(T.ActionButton, $"Part {i + 1 + (postFinal != null && postSource == logical.Trim() ? postIndex : 0)}");
+                    ImGui.TextUnformatted(previewParts[i]);
+                    ImGui.Spacing();
+                }
+                ImGui.PopTextWrapPos();
+                ImGui.EndTooltip();
+            }
+            if (showCancel)
+            {
+                ImGui.SameLine(0, 12);
+                if (ImGui.SmallButton("Discard the rest"))
+                {
+                    ClearPost();
+                    input = "";
+                }
+            }
+        }
+
+        // ---- the box
         var framePadding = new Vector2(12, 8);
-        ImGui.SetCursorPos(ImGui.GetCursorPos() + new Vector2(16, 6));
+        ImGui.SetCursorPos(new Vector2(16, ImGui.GetCursorPos().Y + 6));
         ImGui.PushStyleColor(ImGuiCol.FrameBg, T.InputBackground);
         ImGui.PushStyleColor(ImGuiCol.Text, Config.ColorInputByChannel ? InputColor(def, thread) : T.InputText);
         ImGui.PushStyleColor(ImGuiCol.TextDisabled, T.MutedText);
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 8f);
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, framePadding);
-        var atButtonW = ImGui.GetFrameHeight() + 8f;
-        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - 16 - atButtonW - 6);
 
-        if (refocusInput)
+        var atButtonW = ImGui.GetFrameHeight() + 8f;
+        var boxW = ImGui.GetContentRegionAvail().X - 16 - atButtonW - 6;
+        var lineH = ImGui.GetTextLineHeight();
+        var lineCount = input.Count(c => c == '\n') + 1;
+        var maxLines = Math.Max(1, Config.MaxInputLines);
+        var boxH = Math.Clamp(lineCount, 1, maxLines) * lineH + framePadding.Y * 2;
+        wrapWidth = MathF.Max(40f, boxW - framePadding.X * 2 - (lineCount > maxLines ? ImGui.GetStyle().ScrollbarSize : 0f) - 4f);
+
+        // When you're not typing in it, keep the text wrapped to the current width.
+        if (!IsTyping)
+        {
+            var logicalNow = Logical(input);
+            var wrapped = Wrap(logicalNow);
+            if (wrapped != input) input = wrapped;
+            lastHardBreaks = SoftWrap.HardBreaks(logicalNow);
+            lastCursorChar = input.Length;
+        }
+
+        if (refocusInput && !gposeBlocked)
         {
             ImGui.SetKeyboardFocusHere();
             refocusInput = false;
@@ -1554,16 +1768,32 @@ public sealed unsafe class ChatWindow : Window
 
         UpdateSuggestions();
 
-        var submitted = ImGui.InputTextWithHint("##chatinput", hint, ref input, ChatSender.MaxBytes,
-            ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.CallbackAlways |
-            ImGuiInputTextFlags.CallbackCompletion | ImGuiInputTextFlags.CallbackHistory,
+        // Shift+Enter makes a new line too (ImGui only knows Ctrl+Enter).
+        var io = ImGui.GetIO();
+        var fakedCtrl = IsTyping && io.KeyShift && !io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Enter);
+        if (fakedCtrl) io.KeyCtrl = true;
+
+        ImGui.BeginDisabled(gposeBlocked);
+        var submitted = ImGui.InputTextMultiline("##chatinput", ref input, 6000, new Vector2(boxW, boxH),
+            ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.CtrlEnterForNewLine |
+            ImGuiInputTextFlags.CallbackAlways | ImGuiInputTextFlags.CallbackCompletion |
+            ImGuiInputTextFlags.CallbackHistory | ImGuiInputTextFlags.CallbackEdit,
             inputCallback);
+        ImGui.EndDisabled();
+
+        if (fakedCtrl) io.KeyCtrl = false;
+
         var inputActive = ImGui.IsItemActive();
         IsTyping = inputActive;
         var inputMin = ImGui.GetItemRectMin();
         var inputMax = ImGui.GetItemRectMax();
 
-        DrawSpellCheck(framePadding);
+        // Placeholder text (multi-line boxes don't have one built in).
+        if (Logical(input).Length == 0)
+            Txt(ImGui.GetWindowDrawList(), inputMin + framePadding, gposeBlocked ? T.SpellError : T.MutedText, hint);
+
+        if (!gposeBlocked && lineCount <= maxLines)
+            DrawSpellCheck(framePadding);
 
         // Auto-translate button at the end of the message box (Tab does the same).
         ImGui.SameLine(0, 6);
@@ -1571,8 +1801,10 @@ public sealed unsafe class ChatWindow : Window
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, T.ButtonIdle with { W = 1f });
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, T.ActionButton);
         bool atClicked;
+        ImGui.BeginDisabled(gposeBlocked);
         using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
-            atClicked = ImGui.Button(FontAwesomeIcon.Language.ToIconString() + "##at", new Vector2(atButtonW, inputMax.Y - inputMin.Y));
+            atClicked = ImGui.Button(FontAwesomeIcon.Language.ToIconString() + "##at", new Vector2(atButtonW, MathF.Min(inputMax.Y - inputMin.Y, ImGui.GetFrameHeight() + 4)));
+        ImGui.EndDisabled();
         ImGui.PopStyleColor(3);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Auto-translate (Tab): phrases everyone sees in their own language");
@@ -1586,44 +1818,131 @@ public sealed unsafe class ChatWindow : Window
         DrawSuggestions(inputActive, inputMin, inputMax);
         DrawAutoTranslatePicker(inputMin, inputMax);
 
-        if (!submitted)
+        if (!submitted || gposeBlocked)
             return;
 
+        logical = Logical(input);
+
         // Enter while a suggestion is highlighted fills it in (unless the command is already complete).
-        if (suggestions.Count > 0 && !plugin.Commands.IsExact(input))
+        if (suggestions.Count > 0 && !plugin.Commands.IsExact(logical))
         {
             AcceptSuggestion(suggestions[suggestionIndex]);
             return;
         }
 
-        var text = input.Trim();
-        input = string.Empty;
         refocusInput = true;
         scrollToBottom = true;
+        var text = logical.Trim();
         if (text.Length == 0)
+        {
+            ClearPost();
+            input = "";
             return;
+        }
 
-        // Anything starting with "/" is passed straight through, so commands always work.
-        string outgoing;
-        if (text.StartsWith('/'))
-            outgoing = text;
-        else if (pad != null)
-            outgoing = PadSendPrefix(pad) + text;
-        else if (thread != null)
-            outgoing = $"/tell {thread.Key} {text}";
-        else if (canSend)
-            outgoing = def!.SendPrefix + text;
-        else
+        plan = PlanSend(text, def, thread, pad);
+        if (plan is not { } p)
+        {
+            ShowInputError("You can't send messages here. Type a /command, or pick another channel.");
             return;
+        }
 
+        // A typed /tell (or other blocked chat) while in GPose.
+        if (Plugin.ClientState.IsGPosing && IsGposeBlockedPrefix(p.Prefix))
+        {
+            ShowInputError("That chat can't be sent while in GPose.");
+            return;
+        }
+
+        if (!p.Chunkable)
+        {
+            var single = text.Replace('\n', ' ');
+            if (ChatSender.Validate(single) is { } err)
+            {
+                ShowInputError(err);
+                return;
+            }
+            plugin.Send(single);
+            ClearPost();
+            input = "";
+            return;
+        }
+
+        // Long posts go out one part per Enter.
+        if (postFinal == null || postSource != text)
+        {
+            var (bodies, final) = Chunker.SplitDetailed(p.Body, Chunker.Bytes(p.Prefix), Config.NumberParts);
+            if (final.Count == 0)
+            {
+                ClearPost();
+                input = "";
+                return;
+            }
+            postBodies = bodies;
+            postFinal = final;
+            postIndex = 0;
+            postTypedPrefix = p.TypedPrefix;
+        }
+
+        var outgoing = p.Prefix + postFinal[postIndex];
         if (ChatSender.Validate(outgoing) is { } error)
         {
-            Plugin.ChatGui.PrintError($"[XIVChatHub] {error}");
-            input = text; // give it back so they can fix it
+            ShowInputError(error);
             return;
         }
 
         plugin.Send(outgoing);
+        postIndex++;
+        inputError = null;
+
+        if (postIndex >= postFinal.Count)
+        {
+            ClearPost();
+            input = "";
+        }
+        else
+        {
+            // Leave what's still to send in the box, so the next Enter sends the next part.
+            var remaining = postTypedPrefix + string.Join("\n", postBodies!.Skip(postIndex));
+            input = remaining;
+            postSource = remaining.Trim();
+        }
+    }
+
+    // ------------------------------------------------------------------ GPose
+
+    /// <summary>Key used for GPose rules: a ChannelId name, or "Tell".</summary>
+    private static string GposeKeyForPrefix(string prefix)
+    {
+        var cmd = prefix.Trim().Split(' ')[0].ToLowerInvariant();
+        if (cmd is "/t" or "/tell" or "/r" or "/reply") return AlertRule.TellChannel;
+        if (cmd is "/em" or "/emote") return ChannelId.Say.ToString(); // custom emotes go to people nearby, like Say
+        return CommandChannels.TryGetValue(cmd, out var ch) ? ch.ToString() : "";
+    }
+
+    private bool IsGposeBlockedPrefix(string prefix)
+    {
+        var key = GposeKeyForPrefix(prefix);
+        return key.Length > 0 && Config.GposeBlocked!.Contains(key);
+    }
+
+    /// <summary>Can this view's chat be sent while in GPose?</summary>
+    private bool CanSendInGpose(ChannelDef? def, WhisperThread? thread, PadConfig? pad)
+    {
+        if (thread != null) return !Config.GposeBlocked!.Contains(AlertRule.TellChannel);
+        if (pad != null) return !IsGposeBlockedPrefix(PadSendPrefix(pad));
+        if (def == null || def.Id is ChannelId.General or ChannelId.System) return true;
+        return !Config.GposeBlocked!.Contains(def.Id.ToString());
+    }
+
+    /// <summary>For the channel bar: is this channel / whisper / pad unusable right now (GPose)?</summary>
+    private bool GposeGreyed(ChannelId? channel = null, bool whisper = false, PadConfig? pad = null)
+    {
+        if (!Plugin.ClientState.IsGPosing) return false;
+        if (whisper) return Config.GposeBlocked!.Contains(AlertRule.TellChannel);
+        if (pad != null) return IsGposeBlockedPrefix(PadSendPrefix(pad));
+        if (channel is { } c && c is not ChannelId.General and not ChannelId.System) return Config.GposeBlocked!.Contains(c.ToString());
+        return false;
     }
 
     // ------------------------------------------------------------------ pads
@@ -1655,7 +1974,7 @@ public sealed unsafe class ChatWindow : Window
             var people = pad.People.Count == 0 ? "nobody yet" : string.Join(", ", pad.People.Select(p => p.Split('@')[0]));
             var tooltip = $"Pad: {pad.Name}\n{people}{(pad.FollowTarget ? " + your target" : "")}";
             var r = RailButton($"pad{pad.Id}", WideRail ? pad.Name : PadShort(pad.Name), tooltip, pad.Color,
-                selected, state.Unread, blinking, state.AlertTick, shake: false);
+                selected, state.Unread, blinking, state.AlertTick, shake: false, greyed: GposeGreyed(pad: pad));
 
             if (r.Clicked)
                 Store.Select(view);
@@ -1978,8 +2297,10 @@ public sealed unsafe class ChatWindow : Window
         if (chosen != null)
         {
             var marked = AutoTranslate.Marked(chosen);
-            input = input.Length == 0 || input.EndsWith(' ') ? input + marked + " " : input + " " + marked + " ";
+            var current = Logical(input);
+            input = current.Length == 0 || current.EndsWith(' ') ? current + marked + " " : current + " " + marked + " ";
             dismissedQuery = input;
+            ImGuiP.ClearActiveID();
             ImGui.CloseCurrentPopup();
             refocusInput = true;
         }
@@ -1994,7 +2315,7 @@ public sealed unsafe class ChatWindow : Window
     /// <summary>Works out which commands to suggest for what's typed ("/" → everything, "/pe" → /penumbra…).</summary>
     private void UpdateSuggestions()
     {
-        var q = input;
+        var q = Logical(input);
         var wanted = Config.CommandAutocomplete && q.StartsWith('/') && !q.Contains(' ') && q != dismissedQuery;
         if (!wanted)
         {
@@ -2038,7 +2359,27 @@ public sealed unsafe class ChatWindow : Window
     {
         switch (data.EventFlag)
         {
+            case ImGuiInputTextFlags.CallbackEdit:
+                RewrapBuffer(data, afterEdit: true);
+                break;
+
             case ImGuiInputTextFlags.CallbackAlways:
+                if (Math.Abs(wrapWidthApplied - wrapWidth) > 0.5f)
+                    RewrapBuffer(data, afterEdit: false);
+                else
+                {
+                    // Keep the cursor off the middle of a soft break, moving the way you were going.
+                    var span = data.BufTextSpan;
+                    var raw = System.Text.Encoding.UTF8.GetString(span);
+                    var cc = CharIndex(span, data.CursorPos);
+                    var nc = SoftWrap.NormalizeCursor(raw, cc, lastCursorChar);
+                    if (nc != cc && !data.HasSelection())
+                    {
+                        data.CursorPos = ByteIndex(raw, nc);
+                        data.SelectionStart = data.SelectionEnd = data.CursorPos;
+                    }
+                    lastCursorChar = nc;
+                }
                 if (pendingCursorEnd)
                 {
                     data.CursorPos = data.BufTextLen;
@@ -2076,10 +2417,11 @@ public sealed unsafe class ChatWindow : Window
         {
             suggestionsHovered = false;
             // Typing a command that matches nothing: say so, so it's clear the list is working.
-            if (inputActive && Config.CommandAutocomplete && input.StartsWith('/') && !input.Contains(' ') &&
-                input != dismissedQuery && input.Length > 1)
+            var typed = Logical(input);
+            if (inputActive && Config.CommandAutocomplete && typed.StartsWith('/') && !typed.Contains(' ') &&
+                typed != dismissedQuery && typed.Length > 1)
             {
-                var msg = $"No commands match {input}";
+                var msg = $"No commands match {typed}";
                 var sz = ImGui.CalcTextSize(msg) + new Vector2(20, 12);
                 var tl0 = new Vector2(inputMin.X, inputMin.Y - sz.Y - 6);
                 var fdl = ImGui.GetForegroundDrawList();
@@ -2092,7 +2434,7 @@ public sealed unsafe class ChatWindow : Window
 
         if (inputActive && ImGui.IsKeyPressed(ImGuiKey.Escape))
         {
-            dismissedQuery = input;
+            dismissedQuery = Logical(input);
             suggestions = [];
             suggestionsHovered = false;
             return;
@@ -2116,8 +2458,8 @@ public sealed unsafe class ChatWindow : Window
         dl.AddRect(tl, br, U32(T.Divider), 8f, ImDrawFlags.None, 1f);
 
         var header = suggestions.Count > shown
-            ? $"COMMANDS MATCHING {input.ToUpperInvariant()}  ({suggestionIndex + 1}/{suggestions.Count})"
-            : $"COMMANDS MATCHING {input.ToUpperInvariant()}";
+            ? $"COMMANDS MATCHING {Logical(input).ToUpperInvariant()}  ({suggestionIndex + 1}/{suggestions.Count})"
+            : $"COMMANDS MATCHING {Logical(input).ToUpperInvariant()}";
         Txt(dl, tl + new Vector2(10, 5), U32(T.MutedText), header);
         const string keys = "Tab: next · Shift+Tab: back · Enter: use · Esc: hide";
         var keysW = ImGui.CalcTextSize(keys).X;
@@ -2202,33 +2544,29 @@ public sealed unsafe class ChatWindow : Window
         if (errors.Count == 0)
             return;
 
-        var id = ImGuiP.GetItemID();
         var min = ImGui.GetItemRectMin();
         var max = ImGui.GetItemRectMax();
-
-        // When the box is being edited and the text is wider than the box, ImGui scrolls it.
-        var scrollX = 0f;
-        if (ImGui.IsItemActive())
-        {
-            var ctx = ImGui.GetCurrentContext();
-            if (ctx.InputTextState.ID == id)
-                scrollX = ctx.InputTextState.ScrollX;
-        }
-
-        var originX = min.X + framePadding.X - scrollX;
-        var baseline = min.Y + framePadding.Y + ImGui.GetFontSize() + 1f;
+        var lineH = ImGui.GetTextLineHeight();
         var mouse = ImGui.GetMousePos();
         var rightClicked = ImGui.IsItemHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Right);
 
         var dl = ImGui.GetWindowDrawList();
-        dl.PushClipRect(new Vector2(min.X + framePadding.X - 1, min.Y), new Vector2(max.X - framePadding.X + 1, max.Y), true);
+        dl.PushClipRect(min, max, true);
         foreach (var err in errors)
         {
-            var x0 = originX + ImGui.CalcTextSize(input[..err.Start], false, -1f).X;
-            var x1 = x0 + ImGui.CalcTextSize(err.Word, false, -1f).X;
-            Squiggle(dl, x0, x1, baseline, U32(T.SpellError));
+            // Which line it's on, and how far along that line.
+            var line = 0;
+            for (var i = 0; i < err.Start; i++)
+                if (input[i] == '\n') line++;
+            var lineStart = err.Start == 0 ? 0 : input.LastIndexOf('\n', err.Start - 1) + 1;
+            var before = input[lineStart..err.Start].Replace("\r", "");
 
-            if (rightClicked && mouse.X >= x0 - 2 && mouse.X <= x1 + 2)
+            var x0 = min.X + framePadding.X + ImGui.CalcTextSize(before, false, -1f).X;
+            var x1 = x0 + ImGui.CalcTextSize(err.Word, false, -1f).X;
+            var y = min.Y + framePadding.Y + line * lineH + ImGui.GetFontSize() + 1f;
+            Squiggle(dl, x0, x1, y, U32(T.SpellError));
+
+            if (rightClicked && mouse.X >= x0 - 2 && mouse.X <= x1 + 2 && mouse.Y >= y - lineH && mouse.Y <= y + 4)
             {
                 spellTarget = err;
                 spellSuggestions = plugin.Spelling.Suggest(err.Word);
