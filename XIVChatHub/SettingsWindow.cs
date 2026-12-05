@@ -1,5 +1,6 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.Interface.Windowing;
 
 namespace XIVChatHub;
@@ -12,6 +13,21 @@ public sealed class SettingsWindow : Window
     private string newPersonWorld = "";
     private string newWord = "";
     private string wordFilter = "";
+    private string newLineFilter = "";
+
+    public enum Tab { General, AllFeed, Alerts, Appearance, People, Spelling }
+
+    private readonly FileDialogManager fileDialog = new();
+    private string alertTestText = "hey, is anyone around?";
+    private int alertTestChannel;
+    private Tab? requestedTab;
+
+    /// <summary>Opens the settings window on a specific tab.</summary>
+    public void OpenTab(Tab tab)
+    {
+        requestedTab = tab;
+        IsOpen = true;
+    }
 
     public SettingsWindow(Plugin plugin) : base("XIVChatHub Settings###XIVChatHubSettings")
     {
@@ -27,27 +43,28 @@ public sealed class SettingsWindow : Window
         if (!ImGui.BeginTabBar("##settingstabs"))
             return;
 
-        if (ImGui.BeginTabItem("General"))
-        {
-            DrawGeneral();
-            ImGui.EndTabItem();
-        }
-        if (ImGui.BeginTabItem("Appearance"))
-        {
-            DrawAppearance();
-            ImGui.EndTabItem();
-        }
-        if (ImGui.BeginTabItem("People"))
-        {
-            DrawPeople();
-            ImGui.EndTabItem();
-        }
-        if (ImGui.BeginTabItem("Spelling"))
-        {
-            DrawSpelling();
-            ImGui.EndTabItem();
-        }
+        TabItem(Tab.General, "General", DrawGeneral);
+        TabItem(Tab.AllFeed, "ALL feed", DrawAllFeed);
+        TabItem(Tab.Alerts, "Alerts", DrawAlerts);
+        TabItem(Tab.Appearance, "Appearance", DrawAppearance);
+        TabItem(Tab.People, "People", DrawPeople);
+        TabItem(Tab.Spelling, "Spelling", DrawSpelling);
+        requestedTab = null;
+
         ImGui.EndTabBar();
+        fileDialog.Draw();
+    }
+
+    private void TabItem(Tab tab, string label, Action draw)
+    {
+        var flags = requestedTab == tab ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+        if (ImGui.BeginTabItem(label, flags))
+        {
+            if (ImGui.BeginChild($"##tab{tab}"))
+                draw();
+            ImGui.EndChild();
+            ImGui.EndTabItem();
+        }
     }
 
     // =====================================================================================
@@ -63,7 +80,15 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Open XIVChatHub when the plugin loads", c.OpenOnLoad, v => c.OpenOnLoad = v);
         changed |= Checkbox("Hide the game's chat log while XIVChatHub is open", c.HideVanillaChat, v => c.HideVanillaChat = v);
         if (c.HideVanillaChat)
-            ImGui.TextWrapped("Tip: the game still owns the Enter key, so click XIVChatHub's message box to type.");
+        {
+            ImGui.Indent(20);
+            changed |= Checkbox("Enter (and /, Reply…) types in XIVChatHub instead", c.EnterOpensChatHub, v => c.EnterOpensChatHub = v);
+            Help("When the game would open its own chat box, XIVChatHub opens (if closed) and takes the typing, " +
+                 "including anything already typed like a \"/\".");
+            ImGui.Unindent(20);
+        }
+        changed |= Checkbox("Suggest commands as I type \"/\"", c.CommandAutocomplete, v => c.CommandAutocomplete = v);
+        Help("Game commands and commands from your installed plugins, with what each one does.");
 
         Section("History");
         changed |= Checkbox("Load the game's existing chat log when XIVChatHub starts", c.LoadGameHistory, v => c.LoadGameHistory = v);
@@ -87,11 +112,46 @@ public sealed class SettingsWindow : Window
             }
         }
 
+        Section("Notifications");
+        ImGui.TextWrapped("Untick a channel to mute it: new messages there won't show an unread badge. " +
+                          "(Right-click any channel or whisper button for the same option.)");
+        if (ImGui.BeginTable("##mute", 3, ImGuiTableFlags.SizingStretchSame))
+        {
+            foreach (var def in Channels.All)
+            {
+                if (def.Id is ChannelId.General or ChannelId.System)
+                    continue;
+                ImGui.TableNextColumn();
+                var on = !c.IsMuted(def.Id);
+                if (ImGui.Checkbox(def.Name, ref on))
+                {
+                    if (on) c.MutedChannels.Remove(def.Id.ToString());
+                    else c.MutedChannels.Add(def.Id.ToString());
+                    changed = true;
+                }
+            }
+            ImGui.EndTable();
+        }
+        if (c.MutedWhispers.Count > 0)
+        {
+            ImGui.TextUnformatted("Muted whispers (click to unmute):");
+            foreach (var key in c.MutedWhispers.ToArray())
+            {
+                if (ImGui.SmallButton($"{key}##mw"))
+                {
+                    c.MutedWhispers.Remove(key);
+                    changed = true;
+                }
+                ImGui.SameLine();
+            }
+            ImGui.NewLine();
+        }
+
         Section("Messages");
         changed |= Checkbox("Show timestamps", c.ShowTimestamps, v => c.ShowTimestamps = v);
         changed |= Checkbox("24-hour clock", c.Use24HourClock, v => c.Use24HourClock = v);
         changed |= Checkbox("Group messages from the same person", c.GroupMessages, v => c.GroupMessages = v);
-        changed |= Checkbox("Show system messages in General", c.ShowSystemInGeneral, v => c.ShowSystemInGeneral = v);
+        ImGui.TextDisabled("Choose what appears in the ALL feed on the \"ALL feed\" tab.");
         var max = c.MaxMessagesPerChannel;
         ImGui.SetNextItemWidth(160);
         if (ImGui.InputInt("Messages kept per channel", ref max, 100))
@@ -117,6 +177,394 @@ public sealed class SettingsWindow : Window
 
         if (changed)
             c.Save();
+    }
+
+    // =====================================================================================
+    // ALL feed
+    // =====================================================================================
+
+    private void DrawAllFeed()
+    {
+        var c = C;
+        var hidden = c.HiddenInAll!;
+        var changed = false;
+
+        ImGui.TextWrapped("Choose which kinds of lines appear in the ALL feed. Channels on the rail (Party, FC…) " +
+                          "always show their own messages; this only affects ALL. Tip: right-click any line in " +
+                          "ALL → Hide this type.");
+        changed |= Checkbox("Show an example under each option", c.ShowFilterExamples, v => c.ShowFilterExamples = v);
+
+        // Real recent lines, so you can see exactly what each switch controls.
+        Dictionary<int, ChatEntry> seen;
+        lock (plugin.Store.Lock)
+            seen = new Dictionary<int, ChatEntry>(plugin.Store.LastSeen);
+
+        foreach (var cat in ChatKinds.Categories)
+        {
+            var kinds = ChatKinds.All.Where(k => k.Category == cat).ToArray();
+            var shown = kinds.Count(k => !hidden.Contains(k.Key));
+
+            ImGui.Spacing();
+            if (!ImGui.CollapsingHeader($"{cat}  ({shown}/{kinds.Length} shown)###cat{cat}",
+                    cat == ChatKinds.CatChat ? ImGuiTreeNodeFlags.None : ImGuiTreeNodeFlags.DefaultOpen))
+                continue;
+
+            ImGui.PushID(cat);
+            if (ImGui.SmallButton("Show all"))
+            {
+                foreach (var k in kinds) hidden.Remove(k.Key);
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Hide all"))
+            {
+                foreach (var k in kinds) hidden.Add(k.Key);
+                changed = true;
+            }
+
+            foreach (var k in kinds)
+            {
+                var on = !hidden.Contains(k.Key);
+                if (ImGui.Checkbox(k.Name, ref on))
+                {
+                    if (on) hidden.Remove(k.Key);
+                    else hidden.Add(k.Key);
+                    changed = true;
+                }
+
+                if (c.ShowFilterExamples)
+                {
+                    ImGui.Indent(28);
+                    ImGui.PushTextWrapPos(0);
+                    ImGui.TextColored(c.Theme.MutedText, $"e.g. {k.Example}");
+                    var latest = k.Ids.Select(id => seen.GetValueOrDefault(id)).Where(e => e != null)
+                                      .OrderByDescending(e => e!.Time).FirstOrDefault();
+                    if (latest != null)
+                        ImGui.TextColored(c.Theme.ColorFor(latest.Type), $"latest: {Describe(latest)}");
+                    ImGui.PopTextWrapPos();
+                    ImGui.Unindent(28);
+                }
+            }
+            ImGui.PopID();
+        }
+
+        // Types the game used this session that aren't in the list.
+        var unknown = seen.Keys.Where(id => ChatKinds.ForType(id) == null).OrderBy(id => id).ToArray();
+        if (unknown.Length > 0 && ImGui.CollapsingHeader($"Other types seen this session ({unknown.Length})"))
+        {
+            foreach (var id in unknown)
+            {
+                var on = !c.HiddenUnknownTypesInAll.Contains(id);
+                if (ImGui.Checkbox($"Type #{id}##u{id}", ref on))
+                {
+                    if (on) c.HiddenUnknownTypesInAll.Remove(id);
+                    else c.HiddenUnknownTypesInAll.Add(id);
+                    changed = true;
+                }
+                ImGui.SameLine();
+                ImGui.TextColored(c.Theme.MutedText, Describe(seen[id]));
+            }
+        }
+
+        Section("Hide lines that contain…");
+        ImGui.TextWrapped("For one specific message inside a broad type. For example, job changes " +
+                          "(\"You change to paladin.\") are ordinary System messages; hide just those with " +
+                          "\"You change to\". Not case-sensitive.");
+        ImGui.SetNextItemWidth(260);
+        var add = ImGui.InputTextWithHint("##linefilter", "text to hide", ref newLineFilter, 100, ImGuiInputTextFlags.EnterReturnsTrue);
+        ImGui.SameLine();
+        add |= ImGui.Button("Add##linefilter");
+        if (add && newLineFilter.Trim().Length > 0)
+        {
+            c.HideLinesContaining.Add(newLineFilter.Trim());
+            newLineFilter = "";
+            changed = true;
+        }
+
+        ImGui.TextDisabled("Quick add:");
+        foreach (var (label, text) in new[] { ("Job changes", "You change to"), ("Gear set swaps", "gear set equipped") })
+        {
+            if (c.HideLinesContaining.Contains(text, StringComparer.OrdinalIgnoreCase))
+                continue;
+            ImGui.SameLine();
+            if (ImGui.SmallButton(label))
+            {
+                c.HideLinesContaining.Add(text);
+                changed = true;
+            }
+        }
+
+        string? remove = null;
+        foreach (var f in c.HideLinesContaining)
+        {
+            if (ImGui.SmallButton($"x##lf{f}"))
+                remove = f;
+            ImGui.SameLine();
+            ImGui.TextUnformatted($"\"{f}\"");
+        }
+        if (remove != null)
+        {
+            c.HideLinesContaining.Remove(remove);
+            changed = true;
+        }
+
+        if (changed)
+            c.Save();
+    }
+
+    private static string Describe(ChatEntry e)
+    {
+        var text = string.IsNullOrEmpty(e.Sender) ? e.Text : $"{e.Sender}: {e.Text}";
+        return text.Length > 140 ? text[..140] + "…" : text;
+    }
+
+    // =====================================================================================
+    // Alerts
+    // =====================================================================================
+
+    private void DrawAlerts()
+    {
+        var c = C;
+        var changed = false;
+
+        ImGui.TextWrapped("Alerts highlight a message and play a sound when someone says a word you care about, " +
+                          "like your name. Matching lines get a coloured bar and tint, the words light up, and " +
+                          "the channel button shows an @ badge (even if the channel is muted).");
+
+        // ---- My name
+        Section("My name");
+        var na = c.NameAlert;
+        changed |= Checkbox("Alert me when someone says my name", na.Enabled, v => na.Enabled = v);
+        if (na.Enabled)
+        {
+            var me = Plugin.PlayerState.CharacterName;
+            ImGui.TextDisabled(string.IsNullOrEmpty(me) ? "(log in to see your character's name)" : $"Character: {me}");
+            changed |= Checkbox("First name", na.FirstName, v => na.FirstName = v);
+            ImGui.SameLine();
+            changed |= Checkbox("Last name", na.LastName, v => na.LastName = v);
+            ImGui.SameLine();
+            changed |= Checkbox("Full name", na.FullName, v => na.FullName = v);
+
+            var nick = na.Nicknames;
+            ImGui.SetNextItemWidth(300);
+            if (ImGui.InputTextWithHint("Nicknames##nick", "comma-separated, e.g. Wy, Wysey", ref nick, 200))
+                na.Nicknames = nick;
+            changed |= ImGui.IsItemDeactivatedAfterEdit();
+
+            ImGui.PushID("namerule");
+            changed |= RuleOptions(na.Rule);
+            ImGui.PopID();
+        }
+
+        // ---- Custom alerts
+        Section($"Your alerts ({c.Alerts.Count})");
+        if (ImGui.Button("+ Add alert"))
+        {
+            c.Alerts.Add(new AlertRule { Name = $"Alert {c.Alerts.Count + 1}" });
+            changed = true;
+        }
+        ImGui.SameLine();
+        ImGui.TextDisabled("e.g. your FC's name, \"maps\", \"LF healer\", a friend's name");
+
+        AlertRule? delete = null;
+        for (var i = 0; i < c.Alerts.Count; i++)
+        {
+            var rule = c.Alerts[i];
+            ImGui.PushID($"rule{i}");
+
+            var en = rule.Enabled;
+            if (ImGui.Checkbox("##en", ref en)) { rule.Enabled = en; changed = true; }
+            ImGui.SameLine();
+            var label = string.IsNullOrWhiteSpace(rule.Pattern) ? rule.Name : $"{rule.Name}  —  {rule.Pattern}";
+            ImGui.PushStyleColor(ImGuiCol.Text, rule.Enabled ? rule.Color : C.Theme.MutedText);
+            var open = ImGui.CollapsingHeader($"{label}###hdr");
+            ImGui.PopStyleColor();
+
+            if (open)
+            {
+                ImGui.Indent(12);
+                var name = rule.Name;
+                ImGui.SetNextItemWidth(220);
+                if (ImGui.InputText("Name", ref name, 60)) rule.Name = name;
+                changed |= ImGui.IsItemDeactivatedAfterEdit();
+
+                var pattern = rule.Pattern;
+                ImGui.SetNextItemWidth(320);
+                if (ImGui.InputTextWithHint("Words", rule.IsRegex ? "regular expression" : "word, another word, a phrase",
+                        ref pattern, 500))
+                    rule.Pattern = pattern;
+                changed |= ImGui.IsItemDeactivatedAfterEdit();
+
+                changed |= Checkbox("Whole words only", rule.WholeWord, v => rule.WholeWord = v);
+                Help("\"map\" won't match \"maps\" or \"mapping\".");
+                ImGui.SameLine();
+                changed |= Checkbox("Match case", rule.CaseSensitive, v => rule.CaseSensitive = v);
+                ImGui.SameLine();
+                changed |= Checkbox("Regex", rule.IsRegex, v => rule.IsRegex = v);
+                Help("Advanced: treat Words as a .NET regular expression.");
+
+                if (plugin.Alerts.Errors.TryGetValue(rule, out var err))
+                    ImGui.TextColored(C.Theme.SpellError, $"Pattern error: {err}");
+
+                changed |= RuleOptions(rule);
+
+                ImGui.Spacing();
+                if (ImGui.SmallButton("Delete this alert"))
+                    delete = rule;
+                ImGui.Unindent(12);
+            }
+            ImGui.PopID();
+        }
+        if (delete != null)
+        {
+            c.Alerts.Remove(delete);
+            changed = true;
+        }
+
+        // ---- Test box
+        Section("Try it");
+        var channelNames = Channels.All.Where(d => d.Id != ChannelId.General).Select(d => d.Name).Append("Tell").ToArray();
+        ImGui.SetNextItemWidth(160);
+        ImGui.Combo("##testch", ref alertTestChannel, channelNames, channelNames.Length);
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##test", "type a message to test", ref alertTestText, 300);
+
+        var chKey = alertTestChannel < channelNames.Length - 1
+            ? Channels.All.Where(d => d.Id != ChannelId.General).ElementAt(alertTestChannel).Id.ToString()
+            : AlertRule.TellChannel;
+        plugin.Alerts.CharacterName = Plugin.PlayerState.CharacterName;
+        var result = plugin.Alerts.Check(alertTestText, chKey, false);
+        if (result.Rule is { } hit)
+        {
+            ImGui.TextColored(hit.Color, $"\"{hit.Name}\" would fire. Matched: " +
+                string.Join(", ", result.Hits.Select(h => $"\"{alertTestText.Substring(h.Start, h.Length)}\"")));
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Play its sound"))
+                AlertSound.Play(hit, force: true);
+        }
+        else
+        {
+            ImGui.TextDisabled("No alert would fire for this.");
+        }
+
+        if (changed)
+        {
+            c.Save();
+            plugin.Alerts.Invalidate();
+        }
+    }
+
+    /// <summary>Channel, colour, highlight and sound options shared by every alert.</summary>
+    private bool RuleOptions(AlertRule rule)
+    {
+        var changed = false;
+
+        // Channels
+        var all = rule.Channels.Count == 0;
+        if (ImGui.RadioButton("All channels", all) && !all) { rule.Channels.Clear(); changed = true; }
+        ImGui.SameLine();
+        if (ImGui.RadioButton("Only these channels", !all) && all)
+        {
+            rule.Channels.UnionWith(["Say", "Party", "FreeCompany", AlertRule.TellChannel]);
+            changed = true;
+        }
+        if (!all && ImGui.BeginTable("##ch", 4, ImGuiTableFlags.SizingStretchSame))
+        {
+            var keys = Channels.All.Where(d => d.Id != ChannelId.General)
+                .Select(d => (Key: d.Id.ToString(), d.Name)).Prepend((AlertRule.TellChannel, "Tells"));
+            foreach (var (key, name) in keys)
+            {
+                ImGui.TableNextColumn();
+                var on = rule.Channels.Contains(key);
+                if (ImGui.Checkbox($"{name}##{key}", ref on))
+                {
+                    if (on) rule.Channels.Add(key); else rule.Channels.Remove(key);
+                    changed = true;
+                }
+            }
+            ImGui.EndTable();
+        }
+        changed |= Checkbox("Ignore my own messages", rule.IgnoreMyOwnMessages, v => rule.IgnoreMyOwnMessages = v);
+
+        // Look
+        var col = rule.Color;
+        if (ImGui.ColorEdit4("Highlight colour", ref col, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoAlpha))
+            rule.Color = col;
+        changed |= ImGui.IsItemDeactivatedAfterEdit();
+        ImGui.SameLine();
+        var style = (int)rule.Highlight;
+        ImGui.SetNextItemWidth(220);
+        if (ImGui.Combo("##style", ref style, ["Highlight message + words", "Highlight words only", "Highlight message only"], 3))
+        {
+            rule.Highlight = (HighlightStyle)style;
+            changed = true;
+        }
+
+        // Sound
+        var kind = (int)rule.Sound;
+        ImGui.SetNextItemWidth(150);
+        if (ImGui.Combo("Sound", ref kind, ["No sound", "Game sound", "Sound file…"], 3))
+        {
+            rule.Sound = (AlertSoundKind)kind;
+            changed = true;
+        }
+        if (rule.Sound == AlertSoundKind.Game)
+        {
+            ImGui.SameLine();
+            var se = rule.GameSound;
+            ImGui.SetNextItemWidth(140);
+            if (ImGui.SliderInt("##se", ref se, 1, 16, "<se.%d>"))
+            {
+                rule.GameSound = se;
+                AlertSound.PlayGame(se); // preview while choosing
+            }
+            changed |= ImGui.IsItemDeactivatedAfterEdit();
+        }
+        else if (rule.Sound == AlertSoundKind.File)
+        {
+            var path = rule.SoundFile;
+            ImGui.SetNextItemWidth(320);
+            if (ImGui.InputTextWithHint("##file", @"C:\Sounds\ping.wav  (.wav or .mp3)", ref path, 400))
+                rule.SoundFile = path;
+            changed |= ImGui.IsItemDeactivatedAfterEdit();
+            ImGui.SameLine();
+            if (ImGui.Button("Browse…"))
+            {
+                fileDialog.OpenFileDialog("Choose an alert sound", "Sound files{.wav,.mp3}", (ok, chosen) =>
+                {
+                    if (!ok) return;
+                    rule.SoundFile = chosen;
+                    C.Save();
+                });
+            }
+            if (rule.SoundFile.Length > 0 && !File.Exists(rule.SoundFile))
+                ImGui.TextColored(C.Theme.SpellError, "File not found.");
+
+            var vol = rule.Volume;
+            ImGui.SetNextItemWidth(200);
+            if (ImGui.SliderInt("Volume", ref vol, 0, 100, "%d%%"))
+                rule.Volume = vol;
+            changed |= ImGui.IsItemDeactivatedAfterEdit();
+        }
+        if (rule.Sound != AlertSoundKind.None)
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Test sound"))
+                AlertSound.Play(rule, force: true);
+        }
+
+        changed |= Checkbox("Pop-up notification too", rule.Popup, v => rule.Popup = v);
+        ImGui.SameLine();
+        changed |= Checkbox("@ badge on the channel", rule.CountAsMention, v => rule.CountAsMention = v);
+
+        return changed;
+    }
+
+    private static void Help(string text)
+    {
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(text);
     }
 
     // =====================================================================================
@@ -169,7 +617,10 @@ public sealed class SettingsWindow : Window
         changed |= Color("Message text", t.Text, v => t.Text = v);
         changed |= Color("Timestamps and hints", t.MutedText, v => t.MutedText = v);
         changed |= Color("Channel name in header", t.HeaderText, v => t.HeaderText = v);
-        changed |= Color("Typing text", t.InputText, v => t.InputText = v);
+        if (Checkbox("Typing text uses the colour of the channel it's going to", C.ColorInputByChannel, v => C.ColorInputByChannel = v))
+            C.Save();
+        changed |= Color(C.ColorInputByChannel ? "Typing text (commands, and when the channel is unknown)" : "Typing text",
+            t.InputText, v => t.InputText = v);
         changed |= Checkbox("Colour message text with its channel colour", t.ColorMessageTextByChannel, v => t.ColorMessageTextByChannel = v);
 
         Section("Channel rail");
@@ -214,7 +665,7 @@ public sealed class SettingsWindow : Window
     private void DrawPeople()
     {
         ImGui.TextWrapped("Give people you talk to a lot their own colour. It's used for their name in every " +
-                          "channel (Say, Party, FC…), and optionally their messages and whisper button. " +
+                          "channel (Say, Party, FC…) and in tells with them, and optionally their messages and whisper button. " +
                           "Tip: right-click anyone's name in chat → Colour for…");
 
         Section("Add someone");
@@ -244,12 +695,13 @@ public sealed class SettingsWindow : Window
             return;
         }
 
-        if (!ImGui.BeginTable("##people", 6, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingFixedFit))
+        if (!ImGui.BeginTable("##people", 7, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingFixedFit))
             return;
 
         ImGui.TableSetupColumn("Colour");
         ImGui.TableSetupColumn("Name", ImGuiTableColumnFlags.WidthStretch);
         ImGui.TableSetupColumn("World");
+        ImGui.TableSetupColumn("Tells");
         ImGui.TableSetupColumn("Messages");
         ImGui.TableSetupColumn("Whisper btn");
         ImGui.TableSetupColumn("");
@@ -277,6 +729,10 @@ public sealed class SettingsWindow : Window
 
             ImGui.TableNextColumn();
             ImGui.TextDisabled(string.IsNullOrEmpty(p.World) ? "any" : p.World);
+
+            ImGui.TableNextColumn();
+            var tl = p.ColorTells;
+            if (ImGui.Checkbox("##t", ref tl)) { p.ColorTells = tl; changed = true; }
 
             ImGui.TableNextColumn();
             var m = p.ColorMessages;

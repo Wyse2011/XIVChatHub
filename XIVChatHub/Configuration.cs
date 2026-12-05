@@ -11,6 +11,15 @@ public class Configuration : IPluginConfiguration
     /// <summary>Hide the game's own chat log while XIVChatHub is open.</summary>
     public bool HideVanillaChat { get; set; } = false;
 
+    /// <summary>
+    /// With the game's chat hidden: when the game would open its chat box (Enter, "/", reply…),
+    /// open XIVChatHub and type there instead.
+    /// </summary>
+    public bool EnterOpensChatHub { get; set; } = true;
+
+    /// <summary>Suggest slash commands (game + plugins) while typing "/…".</summary>
+    public bool CommandAutocomplete { get; set; } = true;
+
     /// <summary>Open the XIVChatHub window automatically when the plugin loads / you log in.</summary>
     public bool OpenOnLoad { get; set; } = true;
 
@@ -37,8 +46,34 @@ public class Configuration : IPluginConfiguration
 
     public int MaxMessagesPerChannel { get; set; } = 1000;
 
-    /// <summary>Show system/battle/etc. messages in the General feed.</summary>
-    public bool ShowSystemInGeneral { get; set; } = true;
+    // ------------------------------------------------------------------ ALL feed filter
+
+    /// <summary>
+    /// Chat kinds (keys from <see cref="ChatKinds"/>) hidden from the ALL feed. Null until first
+    /// load, then filled with the defaults (battle spam hidden). Kept null-by-default so saved
+    /// choices aren't merged with defaults on load.
+    /// </summary>
+    public HashSet<string>? HiddenInAll { get; set; }
+
+    /// <summary>LogKind ids not in the catalogue that you've hidden from ALL.</summary>
+    public HashSet<int> HiddenUnknownTypesInAll { get; set; } = new();
+
+    /// <summary>Lines containing any of these (case-insensitive) are hidden from ALL.</summary>
+    public List<string> HideLinesContaining { get; set; } = new();
+
+    /// <summary>Show example lines under each toggle in the ALL-feed settings.</summary>
+    public bool ShowFilterExamples { get; set; } = true;
+
+    // ------------------------------------------------------------------ notifications
+
+    /// <summary>Channels (ChannelId names) whose new messages don't count as unread.</summary>
+    public HashSet<string> MutedChannels { get; set; } = new();
+
+    /// <summary>Whisper partners ("Name@World", lower-case) whose tells don't badge, shake, ping or open the window.</summary>
+    public HashSet<string> MutedWhispers { get; set; } = new();
+
+    public bool IsMuted(ChannelId id) => MutedChannels.Contains(id.ToString());
+    public bool IsWhisperMuted(string key) => MutedWhispers.Contains(key.ToLowerInvariant());
 
     /// <summary>Channels the user has hidden from the rail (by ChannelId name).</summary>
     public HashSet<string> HiddenChannels { get; set; } = new();
@@ -50,6 +85,9 @@ public class Configuration : IPluginConfiguration
 
     /// <summary>All the colours. Edit in Settings → Appearance.</summary>
     public Theme Theme { get; set; } = Theme.DiscordDark();
+
+    /// <summary>Typing text takes the colour of the channel it'll be sent to.</summary>
+    public bool ColorInputByChannel { get; set; } = true;
 
     /// <summary>Message text size in pixels. 0 = Dalamud's default size.</summary>
     public float TextSizePx { get; set; } = 0f;
@@ -66,7 +104,35 @@ public class Configuration : IPluginConfiguration
     /// <summary>Your own dictionary ("Add to dictionary" in the right-click menu).</summary>
     public SortedSet<string> UserDictionary { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    // ------------------------------------------------------------------ alerts
+
+    /// <summary>Built-in alert for your character's name (and nicknames).</summary>
+    public NameAlertSettings NameAlert { get; set; } = new();
+
+    /// <summary>Your own keyword alerts.</summary>
+    public List<AlertRule> Alerts { get; set; } = new();
+
     // ------------------------------------------------------------------ helpers
+
+    /// <summary>Fills in defaults for settings that need them (call once after loading).</summary>
+    public void ApplyDefaults()
+    {
+        HiddenInAll ??= new HashSet<string>(ChatKinds.DefaultHiddenKeys);
+    }
+
+    /// <summary>Should a line of this type and text appear in the ALL feed?</summary>
+    public bool ShowInAll(int logKind, string text)
+    {
+        var kind = ChatKinds.ForType(logKind);
+        if (kind != null ? HiddenInAll!.Contains(kind.Key) : HiddenUnknownTypesInAll.Contains(logKind))
+            return false;
+
+        foreach (var f in HideLinesContaining)
+            if (f.Length > 0 && text.Contains(f, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+        return true;
+    }
 
     [JsonIgnore] private Dictionary<string, PlayerColor>? playerColorIndex;
 

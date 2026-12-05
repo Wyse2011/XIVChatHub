@@ -27,6 +27,17 @@ public sealed unsafe class ChatWindow : Window
     private ChatEntry? contextEntry;
     private bool openContextMenu;
 
+    // Text-box callback state.
+    private readonly ImGui.ImGuiInputTextCallbackPtrDelegate inputCallback;
+    private bool pendingCursorEnd;
+
+    // Slash-command autocomplete.
+    private List<CommandSuggestion> suggestions = [];
+    private string suggestionQuery = "";
+    private int suggestionIndex;
+    private bool suggestionsHovered;
+    private string? dismissedQuery;
+
     // Spell check: the word that was right-clicked and its suggestions.
     private SpellToken? spellTarget;
     private List<string> spellSuggestions = [];
@@ -41,6 +52,17 @@ public sealed unsafe class ChatWindow : Window
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(360, 220), MaximumSize = new Vector2(4000, 4000) };
         // Escape shouldn't close a chat window you're typing in.
         RespectCloseHotkey = false;
+        inputCallback = OnInputCallback;
+    }
+
+    /// <summary>Called when the game tried to open its own chat box: type here instead.</summary>
+    public void TakeOverInput(string typed)
+    {
+        IsOpen = true;
+        if (!string.IsNullOrEmpty(typed))
+            input += typed;
+        refocusInput = true;
+        BringToFront();
     }
 
     public void OpenWhisper(string key)
@@ -110,7 +132,9 @@ public sealed unsafe class ChatWindow : Window
                 var view = ViewKey.Of(def.Id);
                 var selected = Store.Selected == view;
                 var unread = def.Id == ChannelId.General ? 0 : Store.Unread(def.Id);
-                var r = RailButton($"ch{def.Id}", def.Short, def.Name, T.ChannelColor(def.Id), selected, unread, false, 0);
+                var muted = Config.IsMuted(def.Id);
+                var r = RailButton($"ch{def.Id}", def.Short, muted ? $"{def.Name} (muted)" : def.Name,
+                    T.ChannelColor(def.Id), selected, unread, false, 0, muted, Store.Mentions(def.Id));
 
                 if (r.Clicked)
                     Store.Select(view);
@@ -120,6 +144,14 @@ public sealed unsafe class ChatWindow : Window
                 {
                     if (ImGui.MenuItem("Mark as read"))
                         Store.MarkRead(view);
+                    if (def.Id is not ChannelId.General and not ChannelId.System &&
+                        ImGui.MenuItem(muted ? "Unmute notifications" : "Mute notifications"))
+                    {
+                        if (muted) Config.MutedChannels.Remove(def.Id.ToString());
+                        else Config.MutedChannels.Add(def.Id.ToString());
+                        Store.MarkRead(view);
+                        Config.Save();
+                    }
                     if (ImGui.MenuItem("Clear messages"))
                         Store.ClearChannel(def.Id);
                     if (ImGui.BeginMenu("Colour"))
@@ -159,7 +191,9 @@ public sealed unsafe class ChatWindow : Window
                 var tooltip = string.IsNullOrEmpty(t.World) ? t.Name : $"{t.Name}  ·  {t.World}";
                 var pc = Config.FindPlayerColor(t.Name, t.World);
                 var accent = pc is { ColorWhisperButton: true } ? pc.Color : T.TellColor;
-                var r = RailButton($"dm{t.Key}", t.Initials, tooltip, accent, selected, t.Unread, alert, t.AlertTick);
+                var dmMuted = Config.IsWhisperMuted(t.Key);
+                var r = RailButton($"dm{t.Key}", t.Initials, dmMuted ? $"{tooltip} (muted)" : tooltip, accent,
+                    selected, t.Unread, alert, t.AlertTick, dmMuted);
 
                 if (r.Clicked)
                     Store.Select(view);
@@ -170,6 +204,13 @@ public sealed unsafe class ChatWindow : Window
                     var pinned = IsWhisperPinned(t.Key);
                     if (ImGui.MenuItem(pinned ? "Unpin" : "Pin (keep after restart)"))
                         TogglePin(t.Key);
+                    if (ImGui.MenuItem(dmMuted ? "Unmute notifications" : "Mute notifications"))
+                    {
+                        if (dmMuted) Config.MutedWhispers.Remove(t.Key.ToLowerInvariant());
+                        else Config.MutedWhispers.Add(t.Key.ToLowerInvariant());
+                        Store.MarkRead(view);
+                        Config.Save();
+                    }
                     if (ImGui.BeginMenu($"Colour for {t.Name}"))
                     {
                         PlayerColorEditor(t.Name, t.World);
@@ -215,7 +256,8 @@ public sealed unsafe class ChatWindow : Window
     private readonly record struct RailResult(bool Clicked, bool RightClicked);
 
     private RailResult RailButton(string id, string label, string tooltip, Vector4 accent,
-                                  bool selected, int unread, bool alert, long alertTick)
+                                  bool selected, int unread, bool alert, long alertTick, bool muted = false,
+                                  int mentions = 0)
     {
         var dl = ImGui.GetWindowDrawList();
         var start = ImGui.GetCursorScreenPos();
@@ -267,7 +309,7 @@ public sealed unsafe class ChatWindow : Window
         else
         {
             fill = T.ButtonIdle;
-            textCol = accent;
+            textCol = muted ? accent with { W = accent.W * 0.35f } : accent;
         }
 
         dl.AddRectFilled(pos, pos + new Vector2(ButtonSize), U32(fill), rounding);
@@ -275,8 +317,17 @@ public sealed unsafe class ChatWindow : Window
         var ts = ImGui.CalcTextSize(label);
         dl.AddText(pos + (new Vector2(ButtonSize) - ts) / 2f, U32(textCol), label);
 
+        // Muted: a small diagonal slash in the corner, like a muted bell.
+        if (muted && !selected)
+        {
+            var c = pos + new Vector2(ButtonSize - 9f, 9f);
+            dl.AddCircleFilled(c, 7f, U32(T.RailBackground with { W = 1f }));
+            dl.AddCircle(c, 5f, U32(T.MutedText), 0, 1.5f);
+            dl.AddLine(c + new Vector2(-4, 4), c + new Vector2(4, -4), U32(T.MutedText), 1.5f);
+        }
+
         // Pill on the far left edge: tall when selected, medium on hover, a dot when unread.
-        var pillH = selected ? 40f : hovered ? 20f : unread > 0 ? 8f : 0f;
+        var pillH = selected ? 40f : hovered ? 20f : unread > 0 || mentions > 0 ? 8f : 0f;
         if (pillH > 0)
         {
             var cy = basePos.Y + ButtonSize / 2f;
@@ -285,9 +336,11 @@ public sealed unsafe class ChatWindow : Window
         }
 
         // Unread badge, bottom right, cut out of the rail colour like Discord's.
-        if (unread > 0)
+        // Alert matches show as "@N" and appear even on muted channels.
+        if (unread > 0 || mentions > 0)
         {
-            var text = unread > 99 ? "99+" : unread.ToString();
+            var count = mentions > 0 ? mentions : unread;
+            var text = (mentions > 0 ? "@" : "") + (count > 99 ? "99+" : count.ToString());
             var tsz = ImGui.CalcTextSize(text);
             var w = MathF.Max(18f, tsz.X + 10f);
             var br = pos + new Vector2(ButtonSize + 2f, ButtonSize + 2f);
@@ -393,7 +446,7 @@ public sealed unsafe class ChatWindow : Window
         if (ImGui.BeginChild("##messages", new Vector2(0, -inputHeight), false, ImGuiWindowFlags.AlwaysUseWindowPadding))
         {
             var messages = thread != null ? (IReadOnlyList<ChatEntry>)thread.Messages : Store.Messages(view.Channel!.Value);
-            DrawMessages(messages, showChannelTag: view.Channel == ChannelId.General);
+            DrawMessages(messages, isAll: view.Channel == ChannelId.General);
 
             if (scrollToBottom || ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 4f)
                 ImGui.SetScrollHereY(1f);
@@ -456,8 +509,9 @@ public sealed unsafe class ChatWindow : Window
         ImGui.SetCursorScreenPos(p + new Vector2(0, headerHeight + 1));
     }
 
-    private void DrawMessages(IReadOnlyList<ChatEntry> messages, bool showChannelTag)
+    private void DrawMessages(IReadOnlyList<ChatEntry> messages, bool isAll)
     {
+        var alertVersion = plugin.Alerts.Refresh();
         if (messages.Count == 0)
         {
             ImGui.TextColored(T.MutedText, "Nothing here yet.");
@@ -468,25 +522,36 @@ public sealed unsafe class ChatWindow : Window
         for (var i = 0; i < messages.Count; i++)
         {
             var e = messages[i];
+
+            // Types hidden after they were stored disappear right away.
+            if (isAll && !Config.ShowInAll((int)e.Type, e.Text))
+                continue;
+
             var startsGroup = !Config.GroupMessages || prev == null || prev.Sender != e.Sender || prev.Type != e.Type ||
-                              (e.Time - prev.Time).TotalMinutes > 5 || string.IsNullOrEmpty(e.Sender);
+                              prev.Target != e.Target || (e.Time - prev.Time).TotalMinutes > 5 ||
+                              string.IsNullOrEmpty(e.Sender);
             prev = e;
 
-            var pc = e.Outgoing ? null : Config.FindPlayerColor(e.Sender, e.SenderWorld);
+            var pc = PersonColor(e);
+
+            // Alert rules changed since this line arrived? Re-check it (highlight only, no sound).
+            if (e.AlertVersion != alertVersion)
+            {
+                e.Alert = plugin.Alerts.Check(e.Text, AlertEngine.ChannelKey(e.Type), e.FromSelf);
+                e.AlertVersion = alertVersion;
+            }
 
             ImGui.PushID(i);
             if (startsGroup)
             {
                 if (i > 0)
                     ImGui.Dummy(new Vector2(0, 4));
-                DrawGroupHeader(e, pc, showChannelTag);
+                DrawGroupHeader(e, pc, showChannelTag: isAll);
             }
 
             if (!string.IsNullOrEmpty(e.Sender))
             {
-                ImGui.PushStyleColor(ImGuiCol.Text, MessageTextColor(e, pc));
-                ImGui.TextWrapped(e.Text);
-                ImGui.PopStyleColor();
+                DrawMessageText(e, MessageTextColor(e, pc));
                 MessageContextMenu(e);
             }
             ImGui.PopID();
@@ -495,16 +560,35 @@ public sealed unsafe class ChatWindow : Window
         DrawMessageContextPopup();
     }
 
+    /// <summary>
+    /// The custom colour that applies to a line: for tells it's the other person's (whichever
+    /// direction), otherwise the sender's.
+    /// </summary>
+    private PlayerColor? PersonColor(ChatEntry e)
+    {
+        if (Channels.IsTell(e.Type))
+        {
+            var (name, world) = e.TellPartner;
+            return Config.FindPlayerColor(name, world);
+        }
+        return e.Outgoing ? null : Config.FindPlayerColor(e.Sender, e.SenderWorld);
+    }
+
     private Vector4 MessageTextColor(ChatEntry e, PlayerColor? pc)
     {
+        if (Channels.IsTell(e.Type))
+            return pc is { ColorTells: true } ? pc.Color : T.TellColor;
         if (pc is { ColorMessages: true }) return pc.Color;
-        if (Channels.IsTell(e.Type)) return T.TellColor;
         return T.ColorMessageTextByChannel ? T.ColorFor(e.Type) : T.Text;
     }
 
     private void DrawGroupHeader(ChatEntry e, PlayerColor? pc, bool showChannelTag)
     {
         var channelColor = T.ColorFor(e.Type);
+        var isTell = Channels.IsTell(e.Type);
+        // In tells, the person's colour replaces the tell colour throughout (if they want that).
+        if (isTell && pc is { ColorTells: true })
+            channelColor = pc.Color;
 
         if (showChannelTag)
         {
@@ -524,19 +608,16 @@ public sealed unsafe class ChatWindow : Window
                 ImGui.TextColored(T.MutedText, FormatTime(e.Time));
                 ImGui.SameLine(0, 8);
             }
-            ImGui.PushStyleColor(ImGuiCol.Text, channelColor);
-            ImGui.TextWrapped(e.Text);
-            ImGui.PopStyleColor();
+            DrawMessageText(e, channelColor);
             MessageContextMenu(e);
             return;
         }
 
         if (e.Outgoing)
         {
-            ImGui.TextColored(channelColor, $"{e.Sender}  >>");
+            ImGui.TextColored(isTell ? T.TellColor : channelColor, $"{e.Sender}  >>");
             ImGui.SameLine(0, 6);
-            var targetColor = Config.FindPlayerColor(e.Target, "")?.Color ?? channelColor;
-            ImGui.TextColored(targetColor, e.Target);
+            ImGui.TextColored(pc?.Color ?? channelColor, e.Target);
         }
         else
         {
@@ -553,6 +634,140 @@ public sealed unsafe class ChatWindow : Window
             ImGui.SameLine(0, 8);
             ImGui.TextColored(T.MutedText, FormatTime(e.Time));
         }
+    }
+
+    // ------------------------------------------------------------------ message text + alert highlight
+
+    /// <summary>
+    /// Draws a message's text, wrapped. Lines that triggered an alert get a tinted background
+    /// with a coloured bar on the left (like a Discord mention) and/or their matched words
+    /// highlighted, depending on the alert's style.
+    /// </summary>
+    private void DrawMessageText(ChatEntry e, Vector4 color)
+    {
+        var rule = e.Alert.Rule;
+        if (rule == null)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, color);
+            ImGui.TextWrapped(e.Text);
+            ImGui.PopStyleColor();
+            return;
+        }
+
+        var tint = rule.Highlight != HighlightStyle.WordsOnly;
+        var words = rule.Highlight != HighlightStyle.MessageOnly && e.Alert.Hits.Count > 0;
+
+        var start = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+
+        if (tint)
+        {
+            // Measure first so the background goes behind the text.
+            var height = words ? RichTextHeight(e.Text, width) : ImGui.CalcTextSize(e.Text, false, width).Y;
+            var dl = ImGui.GetWindowDrawList();
+            var tl = start - new Vector2(10, 1);
+            var br = start + new Vector2(width + 6, height + 1);
+            dl.AddRectFilled(tl, br, U32(rule.Color with { W = 0.14f }), 3f);
+            dl.AddRectFilled(tl, new Vector2(tl.X + 3, br.Y), U32(rule.Color), 1.5f);
+        }
+
+        if (words)
+        {
+            DrawRichText(e.Text, color, e.Alert.Hits, rule.Color, width);
+        }
+        else
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, color);
+            ImGui.TextWrapped(e.Text);
+            ImGui.PopStyleColor();
+        }
+    }
+
+    /// <summary>Splits text into (piece, highlighted) runs, breaking at spaces so lines can wrap.</summary>
+    private static IEnumerable<(string Piece, bool Hit)> Pieces(string text, List<AlertHit> hits)
+    {
+        var pos = 0;
+        foreach (var run in Runs())
+        {
+            // Break each run into words and spaces.
+            var i = 0;
+            while (i < run.Text.Length)
+            {
+                var space = char.IsWhiteSpace(run.Text[i]);
+                var j = i;
+                while (j < run.Text.Length && char.IsWhiteSpace(run.Text[j]) == space) j++;
+                yield return (run.Text[i..j], run.Hit && !space);
+                i = j;
+            }
+        }
+
+        IEnumerable<(string Text, bool Hit)> Runs()
+        {
+            foreach (var h in hits)
+            {
+                if (h.Start > pos) yield return (text[pos..h.Start], false);
+                var end = Math.Min(text.Length, h.Start + h.Length);
+                if (end > h.Start) yield return (text[h.Start..end], true);
+                pos = Math.Max(pos, end);
+            }
+            if (pos < text.Length) yield return (text[pos..], false);
+        }
+    }
+
+    /// <summary>Lays out pieces into lines no wider than <paramref name="width"/>.</summary>
+    private static List<(string Piece, bool Hit, float X, int Line)> Layout(string text, List<AlertHit> hits, float width)
+    {
+        var placed = new List<(string, bool, float, int)>();
+        float x = 0;
+        var line = 0;
+        foreach (var (piece, hit) in Pieces(text, hits))
+        {
+            var isSpace = piece.Length > 0 && char.IsWhiteSpace(piece[0]);
+            var w = ImGui.CalcTextSize(piece, false, -1f).X;
+            if (x > 0 && x + w > width)
+            {
+                if (isSpace) continue; // never start a line with a space
+                line++;
+                x = 0;
+            }
+            placed.Add((piece, hit, x, line));
+            x += w;
+        }
+        return placed;
+    }
+
+    private static float RichTextHeight(string text, float width)
+    {
+        var layout = Layout(text, [], width);
+        var lines = layout.Count == 0 ? 1 : layout[^1].Line + 1;
+        return lines * ImGui.GetTextLineHeight();
+    }
+
+    private static void DrawRichText(string text, Vector4 color, List<AlertHit> hits, Vector4 hitColor, float width)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var origin = ImGui.GetCursorScreenPos();
+        var lineH = ImGui.GetTextLineHeight();
+        var layout = Layout(text, hits, width);
+
+        foreach (var (piece, hit, x, line) in layout)
+        {
+            var p = origin + new Vector2(x, line * lineH);
+            if (hit)
+            {
+                var size = ImGui.CalcTextSize(piece, false, -1f);
+                dl.AddRectFilled(p - new Vector2(2, 0), p + size + new Vector2(2, 0), U32(hitColor with { W = 0.30f }), 3f);
+                dl.AddText(p, U32(hitColor), piece);
+            }
+            else
+            {
+                dl.AddText(p, U32(color), piece);
+            }
+        }
+
+        var lines = layout.Count == 0 ? 1 : layout[^1].Line + 1;
+        // Reserve the space (and give hover/right-click something to hit).
+        ImGui.Dummy(new Vector2(width, lines * lineH));
     }
 
     private static string? ChannelTag(ChatEntry e)
@@ -598,6 +813,22 @@ public sealed unsafe class ChatWindow : Window
                 PlayerColorEditor(e.Sender, e.SenderWorld);
                 ImGui.EndMenu();
             }
+            if (e.Outgoing && Channels.IsTell(e.Type) && ImGui.BeginMenu($"Colour for {e.Target}"))
+            {
+                PlayerColorEditor(e.Target, e.TargetWorld);
+                ImGui.EndMenu();
+            }
+
+            ImGui.Separator();
+            var kind = ChatKinds.ForType((int)e.Type);
+            if (ImGui.MenuItem(kind != null ? $"Hide \"{kind.Name}\" from ALL" : $"Hide this type (#{(int)e.Type}) from ALL"))
+            {
+                if (kind != null) Config.HiddenInAll!.Add(kind.Key);
+                else Config.HiddenUnknownTypesInAll.Add((int)e.Type);
+                Config.Save();
+            }
+            if (ImGui.MenuItem("Filter settings for ALL…"))
+                plugin.SettingsWindow.OpenTab(SettingsWindow.Tab.AllFeed);
         }
         ImGui.EndPopup();
     }
@@ -628,6 +859,8 @@ public sealed unsafe class ChatWindow : Window
 
         var msgs = pc.ColorMessages;
         if (ImGui.Checkbox("Colour their messages too", ref msgs)) { pc.ColorMessages = msgs; Config.Save(); }
+        var tells = pc.ColorTells;
+        if (ImGui.Checkbox("Colour our tells", ref tells)) { pc.ColorTells = tells; Config.Save(); }
         var btn = pc.ColorWhisperButton;
         if (ImGui.Checkbox("Colour their whisper button", ref btn)) { pc.ColorWhisperButton = btn; Config.Save(); }
         var anyWorld = string.IsNullOrEmpty(pc.World);
@@ -658,7 +891,7 @@ public sealed unsafe class ChatWindow : Window
         var framePadding = new Vector2(12, 8);
         ImGui.SetCursorPos(ImGui.GetCursorPos() + new Vector2(16, 6));
         ImGui.PushStyleColor(ImGuiCol.FrameBg, T.InputBackground);
-        ImGui.PushStyleColor(ImGuiCol.Text, T.InputText);
+        ImGui.PushStyleColor(ImGuiCol.Text, Config.ColorInputByChannel ? InputColor(def, thread) : T.InputText);
         ImGui.PushStyleColor(ImGuiCol.TextDisabled, T.MutedText);
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 8f);
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, framePadding);
@@ -668,10 +901,18 @@ public sealed unsafe class ChatWindow : Window
         {
             ImGui.SetKeyboardFocusHere();
             refocusInput = false;
+            pendingCursorEnd = true; // don't let ImGui select everything on focus
         }
 
+        UpdateSuggestions();
+
         var submitted = ImGui.InputTextWithHint("##chatinput", hint, ref input, ChatSender.MaxBytes,
-            ImGuiInputTextFlags.EnterReturnsTrue);
+            ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.CallbackAlways |
+            ImGuiInputTextFlags.CallbackCompletion | ImGuiInputTextFlags.CallbackHistory,
+            inputCallback);
+        var inputActive = ImGui.IsItemActive();
+        var inputMin = ImGui.GetItemRectMin();
+        var inputMax = ImGui.GetItemRectMax();
 
         DrawSpellCheck(framePadding);
 
@@ -679,9 +920,17 @@ public sealed unsafe class ChatWindow : Window
         ImGui.PopStyleColor(3);
 
         DrawSpellMenu();
+        DrawSuggestions(inputActive, inputMin, inputMax);
 
         if (!submitted)
             return;
+
+        // Enter while a suggestion is highlighted fills it in (unless the command is already complete).
+        if (suggestions.Count > 0 && !plugin.Commands.IsExact(input))
+        {
+            AcceptSuggestion(suggestions[suggestionIndex]);
+            return;
+        }
 
         var text = input.Trim();
         input = string.Empty;
@@ -709,6 +958,147 @@ public sealed unsafe class ChatWindow : Window
         }
 
         plugin.Send(outgoing);
+    }
+
+    // ------------------------------------------------------------------ slash-command autocomplete
+
+    /// <summary>Works out which commands to suggest for what's typed ("/pe" → /penumbra…).</summary>
+    private void UpdateSuggestions()
+    {
+        var q = input;
+        var wanted = Config.CommandAutocomplete && q.StartsWith('/') && !q.Contains(' ') && q != dismissedQuery;
+        if (!wanted)
+        {
+            suggestions = [];
+            suggestionQuery = "";
+            if (!q.StartsWith('/')) dismissedQuery = null;
+            return;
+        }
+
+        if (q == suggestionQuery)
+            return;
+        suggestionQuery = q;
+        suggestions = plugin.Commands.Find(q, 8);
+        suggestionIndex = 0;
+    }
+
+    private void AcceptSuggestion(CommandSuggestion s)
+    {
+        input = s.Command + " ";
+        dismissedQuery = null;
+        suggestions = [];
+        ImGuiP.ClearActiveID();
+        refocusInput = true;
+    }
+
+    /// <summary>Handles Tab (accept), Up/Down (choose) and putting the cursor at the end after we change the text.</summary>
+    private int OnInputCallback(ImGuiInputTextCallbackDataPtr data)
+    {
+        switch (data.EventFlag)
+        {
+            case ImGuiInputTextFlags.CallbackAlways:
+                if (pendingCursorEnd)
+                {
+                    data.CursorPos = data.BufTextLen;
+                    data.SelectionStart = data.SelectionEnd = data.CursorPos;
+                    pendingCursorEnd = false;
+                }
+                break;
+
+            case ImGuiInputTextFlags.CallbackCompletion when suggestions.Count > 0:
+            {
+                var text = suggestions[suggestionIndex].Command + " ";
+                data.DeleteChars(0, data.BufTextLen);
+                data.InsertChars(0, text);
+                suggestions = [];
+                break;
+            }
+
+            case ImGuiInputTextFlags.CallbackHistory when suggestions.Count > 0:
+                if (data.EventKey == ImGuiKey.UpArrow)
+                    suggestionIndex = (suggestionIndex - 1 + suggestions.Count) % suggestions.Count;
+                else if (data.EventKey == ImGuiKey.DownArrow)
+                    suggestionIndex = (suggestionIndex + 1) % suggestions.Count;
+                break;
+        }
+        return 0;
+    }
+
+    /// <summary>The suggestion list, floating just above the message box (like Discord's).</summary>
+    private void DrawSuggestions(bool inputActive, Vector2 inputMin, Vector2 inputMax)
+    {
+        if (suggestions.Count == 0 || !(inputActive || suggestionsHovered))
+        {
+            suggestionsHovered = false;
+            return;
+        }
+
+        if (inputActive && ImGui.IsKeyPressed(ImGuiKey.Escape))
+        {
+            dismissedQuery = input;
+            suggestions = [];
+            return;
+        }
+
+        var lineH = ImGui.GetTextLineHeight();
+        var rowH = lineH * 2 + 6;
+        var headerH = lineH + 8;
+        var height = headerH + suggestions.Count * rowH + 10;
+        var width = inputMax.X - inputMin.X;
+
+        ImGui.SetCursorScreenPos(new Vector2(inputMin.X, inputMin.Y - height - 6));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, T.HeaderBackground with { W = 1f });
+        ImGui.PushStyleColor(ImGuiCol.Border, T.Divider);
+        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 8f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(8, 6));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(4, 0));
+
+        if (ImGui.BeginChild("##cmdsuggest", new Vector2(width, height), true,
+                ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysUseWindowPadding))
+        {
+            ImGui.TextColored(T.MutedText, $"COMMANDS MATCHING {input.ToUpperInvariant()}   ·   Tab/Enter to use, Up/Down to choose, Esc to hide");
+            ImGui.Dummy(new Vector2(0, 4));
+
+            var dl = ImGui.GetWindowDrawList();
+            for (var i = 0; i < suggestions.Count; i++)
+            {
+                var s = suggestions[i];
+                var pos = ImGui.GetCursorScreenPos();
+                ImGui.PushID(i);
+                if (ImGui.Selectable("##s", i == suggestionIndex, ImGuiSelectableFlags.None, new Vector2(0, rowH)))
+                    AcceptSuggestion(s);
+                if (ImGui.IsItemHovered())
+                    suggestionIndex = i;
+                ImGui.PopID();
+
+                // Line 1: command, its aliases, and which plugin it's from.
+                var x = pos.X + 6;
+                var y = pos.Y + 3;
+                dl.AddText(new Vector2(x, y), U32(T.HeaderText), s.Command);
+                x += ImGui.CalcTextSize(s.Command).X + 10;
+                if (s.Aliases.Length > 0)
+                {
+                    var aliases = string.Join("  ", s.Aliases);
+                    dl.AddText(new Vector2(x, y), U32(T.MutedText), aliases);
+                    x += ImGui.CalcTextSize(aliases).X + 10;
+                }
+                var source = s.Source ?? "Game";
+                var sourceSize = ImGui.CalcTextSize(source);
+                var sx = MathF.Max(x, pos.X + width - 24 - sourceSize.X);
+                dl.AddText(new Vector2(sx, y), U32(s.Source == null ? T.MutedText : T.ActionButton), source);
+
+                // Line 2: what it does.
+                var desc = string.IsNullOrEmpty(s.Description) ? "(no description)" : s.Description;
+                dl.PushClipRect(pos, pos + new Vector2(width - 20, rowH), true);
+                dl.AddText(new Vector2(pos.X + 6, y + lineH + 1), U32(T.MutedText), desc);
+                dl.PopClipRect();
+            }
+        }
+        suggestionsHovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
+        ImGui.EndChild();
+
+        ImGui.PopStyleVar(3);
+        ImGui.PopStyleColor(2);
     }
 
     /// <summary>
@@ -758,6 +1148,92 @@ public sealed unsafe class ChatWindow : Window
             }
         }
         dl.PopClipRect();
+    }
+
+    // ------------------------------------------------------------------ typing colour
+
+    // "/p", "/fc"… typed at the start of a message → where it will really go.
+    private static readonly Dictionary<string, ChannelId> CommandChannels = BuildCommandChannels();
+
+    private static Dictionary<string, ChannelId> BuildCommandChannels()
+    {
+        var d = new Dictionary<string, ChannelId>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["/s"] = ChannelId.Say, ["/say"] = ChannelId.Say,
+            ["/sh"] = ChannelId.Shout, ["/shout"] = ChannelId.Shout,
+            ["/y"] = ChannelId.Yell, ["/yell"] = ChannelId.Yell,
+            ["/p"] = ChannelId.Party, ["/party"] = ChannelId.Party,
+            ["/a"] = ChannelId.Alliance, ["/alliance"] = ChannelId.Alliance,
+            ["/fc"] = ChannelId.FreeCompany, ["/freecompany"] = ChannelId.FreeCompany,
+            ["/n"] = ChannelId.Novice, ["/beginner"] = ChannelId.Novice, ["/novice"] = ChannelId.Novice,
+            ["/pvpteam"] = ChannelId.PvPTeam,
+        };
+        for (var i = 1; i <= 8; i++)
+        {
+            d[$"/l{i}"] = d[$"/linkshell{i}"] = ChannelId.Ls1 + (i - 1);
+            d[$"/cwl{i}"] = d[$"/cwlinkshell{i}"] = ChannelId.Cwls1 + (i - 1);
+        }
+        return d;
+    }
+
+    /// <summary>Colour for the text being typed: the channel it's headed to.</summary>
+    private Vector4 InputColor(ChannelDef? def, WhisperThread? thread)
+    {
+        // A command at the start wins, because that's where the game will actually send it.
+        if (input.StartsWith('/'))
+        {
+            var space = input.IndexOf(' ');
+            var cmd = space < 0 ? input : input[..space];
+            if (CommandChannels.TryGetValue(cmd, out var ch))
+                return T.ChannelColor(ch);
+            if (cmd is "/t" or "/tell" or "/r" or "/reply")
+                return T.TellColor;
+            if (cmd is "/em" or "/emote")
+                return T.EmoteColor;
+            return T.InputText; // other commands (/gs, /echo…)
+        }
+
+        if (thread != null)
+        {
+            var pc = Config.FindPlayerColor(thread.Name, thread.World);
+            return pc is { ColorTells: true } ? pc.Color : T.TellColor;
+        }
+
+        if (def == null || def.Id == ChannelId.System)
+            return T.InputText;
+        if (def.Id != ChannelId.General)
+            return T.ChannelColor(def.Id);
+
+        // ALL sends to the game's active channel, so match that.
+        return GameActiveChannelColor() ?? T.InputText;
+    }
+
+    /// <summary>The colour of the channel the game's own chat box is set to, if known.</summary>
+    private Vector4? GameActiveChannelColor()
+    {
+        var shell = FFXIVClientStructs.FFXIV.Client.UI.Shell.RaptureShellModule.Instance();
+        if (shell == null)
+            return null;
+
+        // Numbering from the game's chat-mode list (same as ChatTwo's InputChannel).
+        ChannelId? ch = shell->ChatType switch
+        {
+            0 => null, // tell
+            1 => ChannelId.Say,
+            2 => ChannelId.Party,
+            3 => ChannelId.Alliance,
+            4 => ChannelId.Yell,
+            5 => ChannelId.Shout,
+            6 => ChannelId.FreeCompany,
+            7 => ChannelId.PvPTeam,
+            8 => ChannelId.Novice,
+            >= 9 and <= 16 => ChannelId.Cwls1 + (shell->ChatType - 9),
+            >= 19 and <= 26 => ChannelId.Ls1 + (shell->ChatType - 19),
+            _ => null,
+        };
+        if (shell->ChatType == 0)
+            return T.TellColor;
+        return ch.HasValue ? T.ChannelColor(ch.Value) : null;
     }
 
     private static void Squiggle(ImDrawListPtr dl, float x0, float x1, float y, uint color)

@@ -13,6 +13,16 @@ public sealed class ChatEntry
     public required string Text { get; init; }
     /// <summary>For outgoing tells: who it went to.</summary>
     public string Target { get; init; } = "";
+    public string TargetWorld { get; init; } = "";
+
+    /// <summary>The other person in a tell (them, whichever direction it went).</summary>
+    public (string Name, string World) TellPartner => Outgoing ? (Target, TargetWorld) : (Sender, SenderWorld);
+    /// <summary>Alert matches for this line (recomputed when alert rules change).</summary>
+    public AlertResult Alert { get; set; } = AlertResult.None;
+    public int AlertVersion { get; set; } = -1;
+
+    /// <summary>You wrote this line (any channel). Your own lines never count as unread.</summary>
+    public bool FromSelf { get; init; }
     /// <summary>For tells: true if you sent it.</summary>
     public bool Outgoing { get; init; }
 }
@@ -62,12 +72,16 @@ public sealed class ChatStore
     private readonly Configuration config;
     private readonly Dictionary<ChannelId, List<ChatEntry>> channels = new();
     private readonly Dictionary<ChannelId, int> unread = new();
+    private readonly Dictionary<ChannelId, int> mentions = new();
     private readonly Dictionary<string, WhisperThread> whispers = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Whisper threads in rail order (newest conversation at the bottom of the stack).</summary>
     public List<WhisperThread> WhisperOrder { get; } = new();
 
     public ViewKey Selected { get; set; } = ViewKey.Of(ChannelId.General);
+
+    /// <summary>The most recent line seen of each LogKind (real examples for the filter settings).</summary>
+    public Dictionary<int, ChatEntry> LastSeen { get; } = new();
 
     /// <summary>Raised (under lock) when a new incoming tell arrives for a thread that isn't open.</summary>
     public event Action<WhisperThread>? WhisperAlert;
@@ -79,6 +93,7 @@ public sealed class ChatStore
         {
             channels[c.Id] = new List<ChatEntry>();
             unread[c.Id] = 0;
+            mentions[c.Id] = 0;
         }
 
         foreach (var key in config.PinnedWhispers)
@@ -87,6 +102,8 @@ public sealed class ChatStore
 
     public IReadOnlyList<ChatEntry> Messages(ChannelId id) => channels[id];
     public int Unread(ChannelId id) => unread[id];
+    /// <summary>Unseen alert matches in a channel (shown even if the channel is muted).</summary>
+    public int Mentions(ChannelId id) => mentions[id];
     public WhisperThread? Thread(string key) => whispers.GetValueOrDefault(key);
 
     /// <summary>True if any message has arrived in this channel this session (used to hide empty linkshells).</summary>
@@ -111,7 +128,9 @@ public sealed class ChatStore
 
                 var viewing = Selected.Whisper != null &&
                               string.Equals(Selected.Whisper, thread.Key, StringComparison.OrdinalIgnoreCase);
-                if (!entry.Outgoing && !viewing && !fromHistory)
+                if (entry.Outgoing)
+                    thread.Unread = 0; // replying means you've read it
+                else if (!entry.FromSelf && !viewing && !fromHistory && !config.IsWhisperMuted(thread.Key))
                 {
                     thread.Unread++;
                     thread.AlertTick = Environment.TickCount64;
@@ -123,14 +142,23 @@ public sealed class ChatStore
             if (channel.HasValue)
             {
                 Append(channels[channel.Value], entry, max);
-                if (Selected.Channel != channel.Value && channel.Value != ChannelId.System && !fromHistory)
+                var seeingIt = Selected.Channel == channel.Value ||
+                               (Selected.Channel == ChannelId.General && config.ShowInAll((int)entry.Type, entry.Text));
+                if (entry.Alert.Rule is { CountAsMention: true } && !entry.FromSelf && !fromHistory && !seeingIt)
+                    mentions[channel.Value]++;
+
+                if (entry.FromSelf)
+                    unread[channel.Value] = 0; // you just talked there, so you've seen it
+                else if (Selected.Channel != channel.Value && channel.Value != ChannelId.System && !fromHistory &&
+                         !config.IsMuted(channel.Value))
                     unread[channel.Value]++;
             }
 
-            var isPlayerChat = channel.HasValue && channel.Value != ChannelId.System;
-            var showInGeneral = isPlayerChat || whisperKey != null || Channels.IsEmote(entry.Type) ||
-                                config.ShowSystemInGeneral;
-            if (showInGeneral)
+            LastSeen[(int)entry.Type] = entry;
+
+            // Lines hidden from ALL aren't stored there, so battle spam can't push chat out.
+            // (Hiding a type later also hides it on screen straight away; see ChatWindow.)
+            if (config.ShowInAll((int)entry.Type, entry.Text))
                 Append(channels[ChannelId.General], entry, max * 2);
         }
     }
@@ -184,7 +212,10 @@ public sealed class ChatStore
         lock (Lock)
         {
             if (view.Channel.HasValue)
+            {
                 unread[view.Channel.Value] = 0;
+                mentions[view.Channel.Value] = 0;
+            }
             else if (view.Whisper != null && whispers.TryGetValue(view.Whisper, out var t))
                 t.Unread = 0;
         }
@@ -205,6 +236,7 @@ public sealed class ChatStore
             {
                 channels[id].Clear();
                 unread[id] = 0;
+                mentions[id] = 0;
             }
 
             foreach (var t in WhisperOrder.ToArray())

@@ -10,6 +10,7 @@ using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Component.GUI;
+using FFXIVClientStructs.FFXIV.Client.System.String;
 
 namespace XIVChatHub;
 
@@ -24,6 +25,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     [PluginService] internal static IPlayerState PlayerState { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
+    [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;
 
     private const string Command = "/xivchathub";
     private const string ShortCommand = "/chathub";
@@ -38,6 +40,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public ChatStore Store { get; }
     public SpellChecker Spelling { get; } = new();
     public TextFont ChatFont { get; } = new();
+    public AlertEngine Alerts { get; private set; } = null!;
+    public CommandCatalog Commands { get; } = new();
 
     private readonly HashSet<string> namesTaughtToSpellChecker = new(StringComparer.OrdinalIgnoreCase);
     public WindowSystem WindowSystem { get; } = new("XIVChatHub");
@@ -47,6 +51,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public Plugin()
     {
         Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        Config.ApplyDefaults();
+        Alerts = new AlertEngine(() => Config.NameAlert, () => Config.Alerts);
         Store = new ChatStore(Config);
         Store.WhisperAlert += OnWhisperAlert;
 
@@ -94,6 +100,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenConfigUi -= SettingsWindow.Toggle;
 
         ChatFont.Dispose();
+        AlertSound.Stop();
         CommandManager.RemoveHandler(Command);
         CommandManager.RemoveHandler(ShortCommand);
         WindowSystem.RemoveAllWindows();
@@ -136,7 +143,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         try
         {
-            Ingest(message.LogKind, message.Sender, message.Message, DateTime.Now, fromHistory: false);
+            Ingest(message.LogKind, message.Sender, message.Message, DateTime.Now, fromHistory: false,
+                sentByMe: message.SourceKind == XivChatRelationKind.LocalPlayer);
         }
         catch (Exception ex)
         {
@@ -145,11 +153,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     /// <summary>Turns one game chat line into a ChatHub entry (live or from the game's history).</summary>
-    private void Ingest(XivChatType type, SeString senderSe, SeString messageSe, DateTime time, bool fromHistory)
+    private void Ingest(XivChatType type, SeString senderSe, SeString messageSe, DateTime time, bool fromHistory,
+                        bool sentByMe = false)
     {
         var player = senderSe.Payloads.OfType<PlayerPayload>().FirstOrDefault();
         var senderName = player?.PlayerName ?? CleanName(senderSe.TextValue);
         var senderWorld = player?.World.ValueNullable?.Name.ExtractText() ?? "";
+
+        // Your own lines never notify. The game usually says so via SourceKind; the name check
+        // covers channels where it doesn't. (Outgoing tells are handled separately below.)
+        sentByMe |= IsMe(senderName, senderWorld);
 
         // People's names aren't misspellings.
         if (player != null && namesTaughtToSpellChecker.Add(senderName))
@@ -161,22 +174,54 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             // For outgoing tells the game puts the *recipient* in the sender field, which is
             // exactly what we want for grouping the conversation.
-            var world = senderWorld;
-            if (string.IsNullOrEmpty(world))
-                world = PlayerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";
-            whisperKey = string.IsNullOrEmpty(world) ? senderName : $"{senderName}@{world}";
+            // Same-world tells can come without a world; that means your home world.
+            if (string.IsNullOrEmpty(senderWorld))
+                senderWorld = PlayerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";
+            whisperKey = string.IsNullOrEmpty(senderWorld) ? senderName : $"{senderName}@{senderWorld}";
         }
 
-        Store.Add(new ChatEntry
+        var entry = new ChatEntry
         {
             Time = time,
             Type = type,
             Sender = outgoing ? (PlayerState.CharacterName ?? "You") : senderName,
             SenderWorld = outgoing ? "" : senderWorld,
             Target = outgoing ? senderName : "",
+            TargetWorld = outgoing ? senderWorld : "",
             Text = messageSe.TextValue,
             Outgoing = outgoing,
-        }, whisperKey, fromHistory);
+            FromSelf = sentByMe || outgoing,
+        };
+
+        // Chat alerts: highlight + sound when someone says one of your words.
+        Alerts.CharacterName = PlayerState.CharacterName;
+        entry.Alert = Alerts.Check(entry.Text, AlertEngine.ChannelKey(type), entry.FromSelf);
+        entry.AlertVersion = Alerts.Version;
+
+        Store.Add(entry, whisperKey, fromHistory);
+
+        if (entry.Alert.Rule is { } rule && !fromHistory)
+            FireAlert(rule, entry);
+    }
+
+    // ---------------------------------------------------------------- alerts
+
+    private void FireAlert(AlertRule rule, ChatEntry entry)
+    {
+        AlertSound.Play(rule);
+
+        if (rule.Popup)
+        {
+            var where = Channels.IsTell(entry.Type) ? "a tell"
+                : Channels.ForType(entry.Type) is { } ch ? Channels.Get(ch).Name
+                : "chat";
+            Notifications.AddNotification(new Dalamud.Interface.ImGuiNotification.Notification
+            {
+                Title = string.IsNullOrEmpty(entry.Sender) ? $"{rule.Name} ({where})" : $"{entry.Sender} in {where}",
+                Content = entry.Text.Length > 200 ? entry.Text[..200] + "…" : entry.Text,
+                Type = Dalamud.Interface.ImGuiNotification.NotificationType.Info,
+            });
+        }
     }
 
     // ---------------------------------------------------------------- spell check
@@ -282,6 +327,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void OnWhisperAlert(WhisperThread thread)
     {
+        if (Config.IsWhisperMuted(thread.Key))
+            return;
         if (Config.OpenOnWhisper)
             ChatWindow.IsOpen = true;
         if (!Config.SoundOnWhisper)
@@ -289,6 +336,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var se = Math.Clamp(Config.WhisperSoundEffect, 1, 16);
         // Same sounds as <se.1> .. <se.16> in macros.
         Framework.RunOnFrameworkThread(() => UIGlobals.PlayChatSoundEffect((uint)se));
+    }
+
+    /// <summary>True if this name (and world, when known) is the logged-in character.</summary>
+    private static bool IsMe(string name, string world)
+    {
+        var me = PlayerState.CharacterName;
+        if (string.IsNullOrEmpty(me) || !string.Equals(name, me, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (string.IsNullOrEmpty(world))
+            return true;
+        var home = PlayerState.HomeWorld.ValueNullable?.Name.ExtractText();
+        return string.IsNullOrEmpty(home) || string.Equals(world, home, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Strips the cross-world / party-number glyphs the game prefixes onto names.</summary>
@@ -317,12 +376,85 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework framework)
     {
+        if (Config.HideVanillaChat && Config.EnterOpensChatHub && ClientState.IsLoggedIn)
+            TakeOverGameChatInput();
+
         var shouldHide = Config.HideVanillaChat && ChatWindow.IsOpen && ClientState.IsLoggedIn;
         if (shouldHide)
             HideVanillaChat();
         else if (hiddenByUs.Count > 0)
             RestoreVanillaChat();
     }
+
+    /// <summary>
+    /// If the game just opened its own chat box (Enter, "/", reply key…), close it and move
+    /// whatever was typed into XIVChatHub's message box instead.
+    /// </summary>
+    private void TakeOverGameChatInput()
+    {
+        var atk = RaptureAtkModule.Instance();
+        if (atk == null || !atk->IsTextInputActive())
+            return;
+
+        var chatLog = (AtkUnitBase*)GameGui.GetAddonByName("ChatLog").Address;
+        var stage = AtkStage.Instance();
+        if (chatLog == null || stage == null)
+            return;
+
+        var focus = stage->GetFocus();
+        var textInput = FindTextInput(chatLog);
+        if (focus == null || !IsInside(focus, chatLog, textInput))
+            return; // some other text box (market board search etc.) — leave it alone
+
+        var typed = "";
+        if (textInput != null)
+        {
+            typed = textInput->EvaluatedString.ToString();
+            if (string.IsNullOrEmpty(typed))
+                typed = textInput->RawString.ToString();
+            textInput->SetText("");
+        }
+
+        stage->ClearFocus();
+        ChatWindow.TakeOverInput(CleanTyped(typed));
+    }
+
+    private static AtkComponentTextInput* FindTextInput(AtkUnitBase* addon)
+    {
+        for (var i = 0; i < addon->UldManager.NodeListCount; i++)
+        {
+            var node = addon->UldManager.NodeList[i];
+            if (node == null || (ushort)node->Type < 1000)
+                continue;
+            var component = ((AtkComponentNode*)node)->Component;
+            if (component != null && component->GetComponentType() == ComponentType.TextInput)
+                return (AtkComponentTextInput*)component;
+        }
+        return null;
+    }
+
+    /// <summary>Is the focused node part of the chat log (its own tree, or its text box's)?</summary>
+    private static bool IsInside(AtkResNode* focus, AtkUnitBase* addon, AtkComponentTextInput* textInput)
+    {
+        for (var n = focus; n != null; n = n->ParentNode)
+        {
+            if (n == addon->RootNode)
+                return true;
+        }
+
+        if (textInput != null)
+        {
+            var uld = &((AtkComponentBase*)textInput)->UldManager;
+            for (var i = 0; i < uld->NodeListCount; i++)
+                if (uld->NodeList[i] == focus)
+                    return true;
+        }
+        return false;
+    }
+
+    /// <summary>Drops the game's control characters from text read out of its text box.</summary>
+    private static string CleanTyped(string s) =>
+        new string(s.Where(c => !char.IsControl(c) && (c < '\uE000' || c > '\uF8FF')).ToArray());
 
     private void HideVanillaChat()
     {

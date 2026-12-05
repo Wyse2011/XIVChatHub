@@ -44,8 +44,14 @@ XIVChatHub is a chat window laid out like Discord:
   the alpha for a see-through window. Presets: Discord Dark, Discord Light, Midnight, and Eorzea
   (see-through, closer to the game's style). You can also right-click any channel → Colour.
 - **People colours:** give friends their own colour. It shows on their name in *every* channel
-  (Say, Party, FC…), and optionally on their message text and whisper button. Right-click
+  (Say, Party, FC…) and in tells both ways (their name, `You >> Them`, the `[Tell]` tag and the
+  tell text), and optionally on their message text and whisper button. Right-click
   a name → **Colour for…**, or manage the list in Settings → People.
+- **Typing colour follows the channel** (on by default; Settings → Appearance): what you type is
+  white in Say, blue in Party, and so on, using your theme's channel colours. In a whisper it's the
+  tell colour (or that person's colour). In ALL it matches the channel the game's chat is set to,
+  and a command at the start (`/p `, `/fc `, `/l3 `, `/t `…) switches it to where the message
+  will actually go.
 - **Text size:** a slider from 10 to 40 px (plus Smaller/Larger buttons) for messages, the header
   and the message box. The font is rebuilt at that size, so it stays sharp instead of being scaled.
 - **Spell check:** misspelled words get a red squiggle as you type. Right-click one for
@@ -53,6 +59,38 @@ XIVChatHub is a chat window laid out like Discord:
   chat slang, FFXIV terms, and names from the game's own data (places, jobs, worlds, duties,
   items, NPCs, mounts, minions), and it learns the names of people it sees in chat.
   Slash commands, `<t>` placeholders, links and ALL-CAPS abbreviations are skipped.
+- **Your own messages never notify.** Lines you send in Say, Party, FC and so on don't count as
+  unread, and sending a message in a channel (or replying to a whisper) marks it as read.
+- **Chat alerts** (Settings → **Alerts**), like the Chat Alerts plugin:
+  - **Your name:** first, last and/or full name plus any nicknames. On by default.
+  - **Your own alerts:** words or phrases (comma-separated), or a regex. Options for whole words
+    only, match case, which channels to watch (including tells), and ignoring your own messages.
+  - **Highlight:** matching messages get a Discord-mention style tint with a coloured bar, and the
+    matched words light up in the alert's colour. You can choose message, words, or both.
+  - **Sound:** any of the game's 16 `<se.#>` chat sounds (it previews as you choose), or your
+    own **.wav / .mp3** file (Browse…, with volume), or none. There's also an optional pop-up
+    notification.
+  - The channel button shows an **@ badge**, even when the channel is muted.
+  - A **Try it** box shows which alert a test message would trigger.
+- **Enter types in XIVChatHub.** With the game's chat hidden, pressing Enter (or `/`, or your
+  reply key) opens XIVChatHub if it's closed and puts your cursor in its message box. Anything
+  already typed, like a `/`, carries over.
+- **Command autocomplete:** start typing `/` and a list pops up above the message box with
+  matching commands. It includes the game's own (with their short forms and descriptions from the
+  game data) and every command from your loaded plugins (with the plugin's name and help text),
+  so `/pe` suggests `/penumbra` from Penumbra. Use **Up/Down** to choose, **Tab** or **Enter** to
+  fill it in, a mouse click works too, and **Esc** hides the list.
+- **Mute notifications** for any channel or person: right-click → **Mute notifications**, or use
+  Settings → General → Notifications. Muted channels don't show unread badges. Muted people don't
+  badge, shake, play a sound, or pop the window open. Muted buttons are dimmed and marked.
+- **Choose what's in ALL** (Settings → **ALL feed**): a switch for every kind of line the game
+  makes. That covers each chat channel, emotes, battle (damage, healing, buffs…), loot and
+  crafting, Party Finder recruitment notices, FC logins, retainer sales, dice, system and error
+  messages, GM messages, and more. Each one shows a made-up **example line** and the **latest
+  real line** of that type from this session, so you know what you're switching. Battle lines are
+  hidden by default. **Hide lines that contain…** handles one-off messages inside a broad type
+  (e.g. "You change to" for job changes, which the game sends as ordinary System messages).
+  You can also right-click any line in ALL → **Hide this type from ALL**.
 - You can optionally hide the game's own chat log while XIVChatHub is open (Settings).
 
 Commands: `/xivchathub` toggles the window, `/xivchathub config` opens settings and
@@ -114,8 +152,9 @@ If you also have the dev-plugin version loaded, disable it, because both use the
   change this in settings.
 - Messages are shown as plain text. Item links, map flags and party-finder links appear as their
   text but you can't click them yet.
-- When the vanilla chat is hidden, the game still owns the Enter key, so click XIVChatHub's input to
-  type. A keybind that focuses XIVChatHub's input would be a good next feature.
+- Dalamud doesn't say which plugin owns a command, so the plugin name in autocomplete is matched
+  from the command and plugin names (e.g. `/glam` → Glamourer). Commands it can't match just show
+  their help text.
 - Sending goes through the game's own chat-box handler (`UIModule.ProcessChatBoxEntry`), so it
   works the same way as typing into the vanilla box: same channels, same commands, same limits.
 
@@ -124,6 +163,10 @@ If you also have the dev-plugin version loaded, disable it, because both use the
 | File | What it does |
 |---|---|
 | `Plugin.cs` | Entry point: services, `/xivchathub`, chat capture, hiding/restoring vanilla chat |
+| `Alerts.cs` | Alert rules, the name alert, and the matching engine (whole-word, regex, channels) |
+| `AlertSound.cs` | Plays game sounds or .wav/.mp3 files (Windows MCI) |
+| `CommandCatalog.cs` | Game + plugin slash commands for autocomplete |
+| `ChatKinds.cs` | Every game chat type, grouped, with example lines (drives the ALL-feed filter) |
 | `Channels.cs` | Rail channel definitions: names, short labels, colours, send prefixes, chat types |
 | `ChatStore.cs` | Thread-safe message store, per-channel unread counts, whisper threads and alerts |
 | `ChatWindow.cs` | The Discord-style UI: rail buttons (morph, pill, badge, shake), message list, input |

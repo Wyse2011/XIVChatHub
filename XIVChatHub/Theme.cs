@@ -194,6 +194,8 @@ public class PlayerColor
     public Vector4 Color { get; set; } = new(1f, 0.8f, 0.3f, 1f);
     /// <summary>Also colour their message text, not just their name.</summary>
     public bool ColorMessages { get; set; }
+    /// <summary>Colour your tells with them (both directions) in this colour instead of the tell colour.</summary>
+    public bool ColorTells { get; set; } = true;
     /// <summary>Use this colour for their whisper button too.</summary>
     public bool ColorWhisperButton { get; set; } = true;
 }
