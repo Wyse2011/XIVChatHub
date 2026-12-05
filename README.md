@@ -39,6 +39,20 @@ XIVChatHub is a chat window laid out like Discord:
   it reads everything the game's chat log is already holding and sorts it into channels and
   whisper tabs. These lines don't count as unread and don't trigger alerts. Use
   `/xivchathub reload`, or the button in settings, to re-read the history at any time.
+- **Every colour is yours to change** (Settings → Appearance): backgrounds, text, timestamps,
+  the message box, rail buttons, badges, the whisper alert pulse, and each channel's colour. Lower
+  the alpha for a see-through window. Presets: Discord Dark, Discord Light, Midnight, and Eorzea
+  (see-through, closer to the game's style). You can also right-click any channel → Colour.
+- **People colours:** give friends their own colour. It shows on their name in *every* channel
+  (Say, Party, FC…), and optionally on their message text and whisper button. Right-click
+  a name → **Colour for…**, or manage the list in Settings → People.
+- **Text size:** a slider from 10 to 40 px (plus Smaller/Larger buttons) for messages, the header
+  and the message box. The font is rebuilt at that size, so it stays sharp instead of being scaled.
+- **Spell check:** misspelled words get a red squiggle as you type. Right-click one for
+  suggestions, **Add to dictionary**, or **Ignore**. It uses an 83k-word English dictionary plus
+  chat slang, FFXIV terms, and names from the game's own data (places, jobs, worlds, duties,
+  items, NPCs, mounts, minions), and it learns the names of people it sees in chat.
+  Slash commands, `<t>` placeholders, links and ALL-CAPS abbreviations are skipped.
 - You can optionally hide the game's own chat log while XIVChatHub is open (Settings).
 
 Commands: `/xivchathub` toggles the window, `/xivchathub config` opens settings and
@@ -113,6 +127,10 @@ If you also have the dev-plugin version loaded, disable it, because both use the
 | `Channels.cs` | Rail channel definitions: names, short labels, colours, send prefixes, chat types |
 | `ChatStore.cs` | Thread-safe message store, per-channel unread counts, whisper threads and alerts |
 | `ChatWindow.cs` | The Discord-style UI: rail buttons (morph, pill, badge, shake), message list, input |
-| `SettingsWindow.cs` | Settings UI |
+| `SettingsWindow.cs` | Settings UI (General, Appearance, People, Spelling tabs) |
+| `Theme.cs` | All colours, the presets, and the per-person colour record |
+| `TextFont.cs` | Builds the chat font at the chosen size |
+| `SpellChecker.cs` | Dictionary loading, word splitting, checking and suggestions (no Dalamud dependencies) |
+| `Resources/` | `en_words.txt` (SymSpell frequency list, MIT; see THIRD_PARTY_NOTICES.md), `extra_words.txt` (chat/FFXIV words, edit freely) |
 | `ChatSender.cs` | Validates text and sends it through the game's chat box |
 | `Configuration.cs` | Saved settings |

@@ -24,7 +24,7 @@ public sealed record ChannelDef(
     ChannelId Id,
     string Name,          // shown in the header and tooltip, e.g. "Free Company"
     string Short,         // text inside the rail button, e.g. "FC"
-    Vector4 Color,
+    Vector4 Color,        // default; the theme can override it
     string? SendPrefix,   // e.g. "/fc " ; null = can't type here (System), "" = game's current channel (General)
     XivChatType[] Types);
 
@@ -70,10 +70,6 @@ public static class Channels
              XivChatType.GatheringSystemMessage]),
     ];
 
-    public static readonly Vector4 TellColor = Hex(0xFFB8DE);
-    public static readonly Vector4 EmoteColor = Hex(0xBAFFF0);
-    public static readonly Vector4 OtherColor = Hex(0xB5BAC1);
-
     private static readonly Dictionary<XivChatType, ChannelId> ByType = BuildLookup();
 
     private static Dictionary<XivChatType, ChannelId> BuildLookup()
@@ -95,13 +91,4 @@ public static class Channels
 
     public static bool IsEmote(XivChatType type) =>
         type is XivChatType.StandardEmote or XivChatType.CustomEmote;
-
-    /// <summary>Colour used for a message line in the General feed.</summary>
-    public static Vector4 ColorFor(XivChatType type)
-    {
-        if (IsTell(type)) return TellColor;
-        if (IsEmote(type)) return EmoteColor;
-        var ch = ForType(type);
-        return ch.HasValue ? Get(ch.Value).Color : OtherColor;
-    }
 }

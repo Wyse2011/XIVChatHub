@@ -1,4 +1,5 @@
 using Dalamud.Configuration;
+using Newtonsoft.Json;
 
 namespace XIVChatHub;
 
@@ -45,5 +46,54 @@ public class Configuration : IPluginConfiguration
     /// <summary>Whisper partners pinned to the rail, kept across sessions ("Name@World").</summary>
     public List<string> PinnedWhispers { get; set; } = new();
 
-    public void Save() => Plugin.PluginInterface.SavePluginConfig(this);
+    // ------------------------------------------------------------------ appearance
+
+    /// <summary>All the colours. Edit in Settings → Appearance.</summary>
+    public Theme Theme { get; set; } = Theme.DiscordDark();
+
+    /// <summary>Message text size in pixels. 0 = Dalamud's default size.</summary>
+    public float TextSizePx { get; set; } = 0f;
+
+    // ------------------------------------------------------------------ people
+
+    /// <summary>Custom colours for specific people, used in every channel.</summary>
+    public List<PlayerColor> PlayerColors { get; set; } = new();
+
+    // ------------------------------------------------------------------ spelling
+
+    public bool SpellCheckEnabled { get; set; } = true;
+
+    /// <summary>Your own dictionary ("Add to dictionary" in the right-click menu).</summary>
+    public SortedSet<string> UserDictionary { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // ------------------------------------------------------------------ helpers
+
+    [JsonIgnore] private Dictionary<string, PlayerColor>? playerColorIndex;
+
+    /// <summary>Finds a custom colour for this person: exact Name@World first, then any-world entries.</summary>
+    public PlayerColor? FindPlayerColor(string name, string world)
+    {
+        if (string.IsNullOrEmpty(name) || PlayerColors.Count == 0)
+            return null;
+
+        if (playerColorIndex == null)
+        {
+            playerColorIndex = new Dictionary<string, PlayerColor>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in PlayerColors)
+                playerColorIndex[string.IsNullOrEmpty(p.World) ? p.Name.Trim() : $"{p.Name.Trim()}@{p.World.Trim()}"] = p;
+        }
+
+        if (!string.IsNullOrEmpty(world) && playerColorIndex.TryGetValue($"{name}@{world}", out var exact))
+            return exact;
+        return playerColorIndex.GetValueOrDefault(name);
+    }
+
+    /// <summary>Call after changing <see cref="PlayerColors"/> so lookups see the change.</summary>
+    public void PlayerColorsChanged() => playerColorIndex = null;
+
+    public void Save()
+    {
+        PlayerColorsChanged();
+        Plugin.PluginInterface.SavePluginConfig(this);
+    }
 }

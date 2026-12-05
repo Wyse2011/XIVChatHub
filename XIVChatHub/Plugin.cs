@@ -23,6 +23,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     [PluginService] internal static IClientState ClientState { get; private set; } = null!;
     [PluginService] internal static IPlayerState PlayerState { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
+    [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
 
     private const string Command = "/xivchathub";
     private const string ShortCommand = "/chathub";
@@ -35,6 +36,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     public Configuration Config { get; }
     public ChatStore Store { get; }
+    public SpellChecker Spelling { get; } = new();
+    public TextFont ChatFont { get; } = new();
+
+    private readonly HashSet<string> namesTaughtToSpellChecker = new(StringComparer.OrdinalIgnoreCase);
     public WindowSystem WindowSystem { get; } = new("XIVChatHub");
     public ChatWindow ChatWindow { get; }
     public SettingsWindow SettingsWindow { get; }
@@ -44,6 +49,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Store = new ChatStore(Config);
         Store.WhisperAlert += OnWhisperAlert;
+
+        // Dictionaries load in the background; spell check switches on when they're ready.
+        Task.Run(LoadSpellChecker);
 
         ChatWindow = new ChatWindow(this);
         SettingsWindow = new SettingsWindow(this);
@@ -85,6 +93,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi -= ChatWindow.Toggle;
         PluginInterface.UiBuilder.OpenConfigUi -= SettingsWindow.Toggle;
 
+        ChatFont.Dispose();
         CommandManager.RemoveHandler(Command);
         CommandManager.RemoveHandler(ShortCommand);
         WindowSystem.RemoveAllWindows();
@@ -142,6 +151,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var senderName = player?.PlayerName ?? CleanName(senderSe.TextValue);
         var senderWorld = player?.World.ValueNullable?.Name.ExtractText() ?? "";
 
+        // People's names aren't misspellings.
+        if (player != null && namesTaughtToSpellChecker.Add(senderName))
+            Spelling.AddKnownWords([senderName]);
+
         string? whisperKey = null;
         var outgoing = type == XivChatType.TellOutgoing;
         if (Channels.IsTell(type))
@@ -164,6 +177,57 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Text = messageSe.TextValue,
             Outgoing = outgoing,
         }, whisperKey, fromHistory);
+    }
+
+    // ---------------------------------------------------------------- spell check
+
+    private void LoadSpellChecker()
+    {
+        try
+        {
+            Spelling.LoadBundled();
+            Spelling.SetUserWords(Config.UserDictionary);
+            Spelling.AddKnownWords(GameWords());
+            Log.Information($"Spell check ready ({Spelling.WordCount} words)");
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Couldn't load the spell check dictionaries");
+        }
+    }
+
+    /// <summary>Names from the game's own data so places, jobs, duties and items aren't flagged.</summary>
+    private static IEnumerable<string> GameWords()
+    {
+        var words = new List<string>();
+        void From<T>(Func<T, Lumina.Text.ReadOnly.ReadOnlySeString> name) where T : struct, Lumina.Excel.IExcelRow<T>
+        {
+            try
+            {
+                var sheet = DataManager.GetExcelSheet<T>();
+                foreach (var row in sheet)
+                {
+                    var text = name(row).ExtractText();
+                    if (!string.IsNullOrWhiteSpace(text))
+                        words.Add(text);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, $"Couldn't read {typeof(T).Name} names for spell check");
+            }
+        }
+
+        From<Lumina.Excel.Sheets.PlaceName>(r => r.Name);
+        From<Lumina.Excel.Sheets.ClassJob>(r => r.Name);
+        From<Lumina.Excel.Sheets.ClassJob>(r => r.Abbreviation);
+        From<Lumina.Excel.Sheets.World>(r => r.Name);
+        From<Lumina.Excel.Sheets.ContentFinderCondition>(r => r.Name);
+        From<Lumina.Excel.Sheets.Item>(r => r.Name);
+        From<Lumina.Excel.Sheets.Mount>(r => r.Singular);
+        From<Lumina.Excel.Sheets.Companion>(r => r.Singular);
+        From<Lumina.Excel.Sheets.ENpcResident>(r => r.Singular);
+        return words;
     }
 
     // ---------------------------------------------------------------- game chat history
