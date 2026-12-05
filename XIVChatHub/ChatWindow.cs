@@ -57,7 +57,7 @@ public sealed unsafe class ChatWindow : Window
     public ChatWindow(Plugin plugin) : base("XIVChatHub###XIVChatHubMain")
     {
         this.plugin = plugin;
-        Flags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+        Flags = BaseFlags;
         Size = new Vector2(720, 420);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(360, 220), MaximumSize = new Vector2(4000, 4000) };
@@ -65,23 +65,18 @@ public sealed unsafe class ChatWindow : Window
         RespectCloseHotkey = false;
         inputCallback = OnInputCallback;
 
-        // Lock button in the title bar.
-        lockButton = new TitleBarButton
-        {
-            Icon = FontAwesomeIcon.LockOpen,
-            IconOffset = new Vector2(2, 1),
-            Click = _ => ToggleLock(),
-            ShowTooltip = () => ImGui.SetTooltip(Config.LockWindow
-                ? "Locked: click to allow moving and resizing"
-                : "Click to lock the window in place"),
-            Priority = 1,
-        };
-        TitleBarButtons.Add(lockButton);
+        // No title bar: moving, locking, settings and closing live in the bottom-left corner.
+        AllowPinning = false;
+        AllowClickthrough = false;
     }
 
-    private readonly TitleBarButton lockButton;
+    private const ImGuiWindowFlags BaseFlags =
+        ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoCollapse |
+        ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
 
-    private const ImGuiWindowFlags BaseFlags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+    // Window position this frame, and whether the Move handle is being dragged.
+    private Vector2 windowPos;
+    private bool movingWindow;
 
     public void ToggleLock()
     {
@@ -116,7 +111,10 @@ public sealed unsafe class ChatWindow : Window
 
         // Locked: no moving, no resizing.
         Flags = Config.LockWindow ? BaseFlags | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize : BaseFlags;
-        lockButton.Icon = Config.LockWindow ? FontAwesomeIcon.Lock : FontAwesomeIcon.LockOpen;
+
+        // Finished dragging with the Move handle: let ImGui own the position again.
+        if (!movingWindow)
+            Position = null;
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, T.MainBackground);
@@ -159,10 +157,31 @@ public sealed unsafe class ChatWindow : Window
 
     private void DrawRail()
     {
+        windowPos = ImGui.GetWindowPos();
+
         ImGui.PushStyleColor(ImGuiCol.ChildBg, T.RailBackground);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0, 10));
-        if (ImGui.BeginChild("##rail", new Vector2(RailWidth, 0), false,
-                ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysUseWindowPadding))
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        var railOpen = ImGui.BeginChild("##rail", new Vector2(RailWidth, 0), false, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        ImGui.PopStyleVar();
+        if (railOpen)
+        {
+            // Channels and whispers scroll; the control strip below stays put.
+            var footerH = FooterHeight();
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0, 10));
+            if (ImGui.BeginChild("##railitems", new Vector2(RailWidth, -footerH), false,
+                    ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysUseWindowPadding))
+                DrawRailItems();
+            ImGui.EndChild();
+            ImGui.PopStyleVar();
+
+            DrawRailFooter(footerH);
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleColor();
+    }
+
+    private void DrawRailItems()
+    {
         {
             foreach (var def in Channels.All)
             {
@@ -277,12 +296,102 @@ public sealed unsafe class ChatWindow : Window
             }
             DrawNewWhisperPopup();
 
-            if (RailIconButton("settings", FontAwesomeIcon.Cog, "Settings", "XIVChatHub settings"))
-                plugin.SettingsWindow.Toggle();
         }
-        ImGui.EndChild();
-        ImGui.PopStyleVar();
-        ImGui.PopStyleColor();
+    }
+
+    // ------------------------------------------------------------------ bottom-left control strip
+
+    private const float FooterIcon = 28f;
+    private const float FooterGap = 6f;
+    private const int FooterButtons = 4;
+
+    private int FooterColumns => Math.Max(1, (int)((RailWidth - 12f + FooterGap) / (FooterIcon + FooterGap)));
+
+    private float FooterHeight()
+    {
+        var rows = (int)Math.Ceiling(FooterButtons / (float)Math.Min(FooterButtons, FooterColumns));
+        return rows * FooterIcon + (rows - 1) * FooterGap + 16f;
+    }
+
+    /// <summary>Move · Lock · Settings · Close, anchored to the bottom-left of the window.</summary>
+    private void DrawRailFooter(float height)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var p = ImGui.GetCursorScreenPos();
+        dl.AddRectFilled(p, p + new Vector2(RailWidth, height), U32(T.HeaderBackground with { W = 1f }));
+        dl.AddLine(p, p + new Vector2(RailWidth, 0), U32(T.Divider), 1f);
+
+        var cols = Math.Min(FooterButtons, FooterColumns);
+        var rowW = cols * FooterIcon + (cols - 1) * FooterGap;
+        var origin = p + new Vector2((RailWidth - rowW) / 2f, 8f);
+
+        Vector2 Slot(int i) => origin + new Vector2(i % cols * (FooterIcon + FooterGap), i / cols * (FooterIcon + FooterGap));
+
+        var locked = Config.LockWindow;
+
+        // Move: drag to reposition the window (there's no title bar to grab).
+        var move = FooterButton("move", Slot(0), FontAwesomeIcon.ArrowsAlt,
+            locked ? "Locked. Unlock to move the window." : "Drag to move the window", disabled: locked);
+        if (!locked && move.Active)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeAll);
+            var delta = ImGui.GetIO().MouseDelta;
+            if (delta != Vector2.Zero || movingWindow)
+            {
+                Position = windowPos + delta;
+                PositionCondition = ImGuiCond.Always;
+            }
+            movingWindow = true;
+        }
+        else
+        {
+            movingWindow = false;
+        }
+
+        if (FooterButton("lock", Slot(1), locked ? FontAwesomeIcon.Lock : FontAwesomeIcon.LockOpen,
+                locked ? "Locked: click to allow moving and resizing" : "Lock the window in place",
+                highlight: locked).Clicked)
+            ToggleLock();
+
+        if (FooterButton("settings", Slot(2), FontAwesomeIcon.Cog, "Settings").Clicked)
+            plugin.SettingsWindow.Toggle();
+
+        if (FooterButton("close", Slot(3), FontAwesomeIcon.Times, "Close XIVChatHub (reopen with /xivchathub)").Clicked)
+            IsOpen = false;
+
+        ImGui.SetCursorScreenPos(p + new Vector2(0, height));
+    }
+
+    private readonly record struct FooterResult(bool Clicked, bool Active);
+
+    private FooterResult FooterButton(string id, Vector2 pos, FontAwesomeIcon icon, string tooltip,
+                                      bool disabled = false, bool highlight = false)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        ImGui.SetCursorScreenPos(pos);
+        var clicked = ImGui.InvisibleButton($"##f{id}", new Vector2(FooterIcon));
+        var hovered = ImGui.IsItemHovered();
+        var active = ImGui.IsItemActive();
+
+        if ((hovered || active) && !disabled)
+            dl.AddRectFilled(pos, pos + new Vector2(FooterIcon), U32(T.ButtonIdle with { W = 1f }), 6f);
+
+        var color = disabled ? T.MutedText with { W = T.MutedText.W * 0.5f }
+            : highlight ? T.ActionButton
+            : hovered ? T.HeaderText
+            : T.MutedText;
+
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+        {
+            var s = icon.ToIconString();
+            var ts = ImGui.CalcTextSize(s);
+            Txt(dl, pos + (new Vector2(FooterIcon) - ts) / 2f, U32(color), s);
+        }
+
+        if (hovered && !active)
+            ImGui.SetTooltip(tooltip);
+
+        return new FooterResult(clicked && !disabled, active && !disabled);
     }
 
     private bool ShouldShowChannel(ChannelId id)
@@ -384,7 +493,7 @@ public sealed unsafe class ChatWindow : Window
                 var btl = new Vector2(right - badgeW, pos.Y + (size.Y - 18f) / 2f);
                 dl.AddRectFilled(btl, btl + new Vector2(badgeW, 18f), U32(T.UnreadBadge), 9f);
                 var tsz = ImGui.CalcTextSize(badge);
-                dl.AddText(btl + new Vector2((badgeW - tsz.X) / 2f, (18f - tsz.Y) / 2f), U32(T.UnreadBadgeText), badge);
+                Txt(dl, btl + new Vector2((badgeW - tsz.X) / 2f, (18f - tsz.Y) / 2f), U32(T.UnreadBadgeText), badge);
                 right -= badgeW + 6f;
             }
             if (muted && !selected)
@@ -396,13 +505,13 @@ public sealed unsafe class ChatWindow : Window
             }
             var textX = pos.X + 12f;
             var fitted = Fit(label, right - textX - 4f);
-            dl.AddText(new Vector2(textX, pos.Y + (size.Y - ImGui.GetTextLineHeight()) / 2f), U32(textCol), fitted);
+            Txt(dl, new Vector2(textX, pos.Y + (size.Y - ImGui.GetTextLineHeight()) / 2f), U32(textCol), fitted);
         }
         else
         {
             var fitted = Fit(label, size.X - 6f);
             var ts = ImGui.CalcTextSize(fitted);
-            dl.AddText(pos + (size - ts) / 2f, U32(textCol), fitted);
+            Txt(dl, pos + (size - ts) / 2f, U32(textCol), fitted);
 
             // Muted: a small slashed circle in the corner, like a muted bell.
             if (muted && !selected)
@@ -421,7 +530,7 @@ public sealed unsafe class ChatWindow : Window
                 var tl = br - new Vector2(badgeW, 18f);
                 dl.AddRectFilled(tl - new Vector2(3), br + new Vector2(3), U32(T.RailBackground with { W = 1f }), 12f);
                 dl.AddRectFilled(tl, br, U32(T.UnreadBadge), 9f);
-                dl.AddText(tl + new Vector2((badgeW - tsz.X) / 2f, (18f - tsz.Y) / 2f), U32(T.UnreadBadgeText), badge);
+                Txt(dl, tl + new Vector2((badgeW - tsz.X) / 2f, (18f - tsz.Y) / 2f), U32(T.UnreadBadgeText), badge);
             }
         }
 
@@ -470,12 +579,12 @@ public sealed unsafe class ChatWindow : Window
             var iconPos = wide
                 ? new Vector2(pos.X + 12f, pos.Y + (size.Y - iconSize.Y) / 2f)
                 : pos + (size - iconSize) / 2f;
-            dl.AddText(iconPos, col, s);
+            Txt(dl, iconPos, col, s);
         }
         if (wide)
         {
             var textX = pos.X + 12f + iconSize.X + 10f;
-            dl.AddText(new Vector2(textX, pos.Y + (size.Y - ImGui.GetTextLineHeight()) / 2f), col,
+            Txt(dl, new Vector2(textX, pos.Y + (size.Y - ImGui.GetTextLineHeight()) / 2f), col,
                 Fit(label, pos.X + size.X - textX - 6f));
         }
 
@@ -660,13 +769,13 @@ public sealed unsafe class ChatWindow : Window
         if (thread != null)
         {
             var pc = Config.FindPlayerColor(thread.Name, thread.World);
-            ImGui.TextColored(T.MutedText, "@");
+            Label(T.MutedText, "@");
             ImGui.SameLine(0, 6);
-            ImGui.TextColored(pc?.Color ?? T.TellColor, thread.Name);
+            Label(pc?.Color ?? T.TellColor, thread.Name);
             if (!string.IsNullOrEmpty(thread.World))
             {
                 ImGui.SameLine(0, 8);
-                ImGui.TextColored(T.MutedText, thread.World);
+                Label(T.MutedText, thread.World);
             }
 
             // Right-aligned actions.
@@ -682,13 +791,13 @@ public sealed unsafe class ChatWindow : Window
         else
         {
             var def = Channels.Get(view.Channel!.Value);
-            ImGui.TextColored(T.MutedText, "#");
+            Label(T.MutedText, "#");
             ImGui.SameLine(0, 6);
-            ImGui.TextColored(T.HeaderText, def.Name.ToLowerInvariant().Replace(' ', '-'));
+            Label(T.HeaderText, def.Name.ToLowerInvariant().Replace(' ', '-'));
             if (def.Id == ChannelId.General)
             {
                 ImGui.SameLine(0, 12);
-                ImGui.TextColored(T.MutedText, "everything, in one place");
+                Label(T.MutedText, "everything, in one place");
             }
         }
 
@@ -700,7 +809,7 @@ public sealed unsafe class ChatWindow : Window
         var alertVersion = plugin.Alerts.Refresh();
         if (messages.Count == 0)
         {
-            ImGui.TextColored(T.MutedText, "Nothing here yet.");
+            Label(T.MutedText, "Nothing here yet.");
             return;
         }
 
@@ -778,7 +887,7 @@ public sealed unsafe class ChatWindow : Window
             var tag = ChannelTag(e);
             if (tag != null)
             {
-                ImGui.TextColored(channelColor, tag);
+                Label(channelColor, tag);
                 ImGui.SameLine(0, 6);
             }
         }
@@ -788,7 +897,7 @@ public sealed unsafe class ChatWindow : Window
             // System-style line: no author, the text itself is the "header".
             if (Config.ShowTimestamps)
             {
-                ImGui.TextColored(T.MutedText, FormatTime(e.Time));
+                Label(T.MutedText, FormatTime(e.Time));
                 ImGui.SameLine(0, 8);
             }
             DrawMessageText(e, channelColor);
@@ -800,15 +909,15 @@ public sealed unsafe class ChatWindow : Window
         {
             // "You >> Them": your name in your colour, theirs in theirs, the arrow in the tell colour.
             var mine = Config.FindPlayerColor(e.Sender, e.SenderWorld);
-            ImGui.TextColored(mine?.Color ?? channelColor, e.Sender);
+            Label(mine?.Color ?? channelColor, e.Sender);
             ImGui.SameLine(0, 6);
-            ImGui.TextColored(channelColor, ">>");
+            Label(channelColor, ">>");
             ImGui.SameLine(0, 6);
-            ImGui.TextColored(pc?.Color ?? channelColor, e.Target);
+            Label(pc?.Color ?? channelColor, e.Target);
         }
         else
         {
-            ImGui.TextColored(pc?.Color ?? channelColor, e.Sender);
+            Label(pc?.Color ?? channelColor, e.Sender);
             if (ImGui.IsItemClicked(ImGuiMouseButton.Left) && !suggestionsHovered && !string.IsNullOrEmpty(e.SenderWorld))
                 OpenWhisper($"{e.Sender}@{e.SenderWorld}");
             if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(e.SenderWorld))
@@ -819,7 +928,7 @@ public sealed unsafe class ChatWindow : Window
         if (Config.ShowTimestamps)
         {
             ImGui.SameLine(0, 8);
-            ImGui.TextColored(T.MutedText, FormatTime(e.Time));
+            Label(T.MutedText, FormatTime(e.Time));
         }
     }
 
@@ -832,8 +941,12 @@ public sealed unsafe class ChatWindow : Window
     /// </summary>
     private void DrawMessageText(ChatEntry e, Vector4 color)
     {
+        color = Chat(color);
         var rule = e.Alert.Rule;
-        if (rule == null)
+        var words = rule != null && rule.Highlight != HighlightStyle.MessageOnly && e.Alert.Hits.Count > 0;
+        var custom = T.OutlineText || words; // our own renderer (outline and/or word highlights)
+
+        if (rule == null && !custom)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, color);
             ImGui.TextWrapped(e.Text);
@@ -841,16 +954,16 @@ public sealed unsafe class ChatWindow : Window
             return;
         }
 
-        var tint = rule.Highlight != HighlightStyle.WordsOnly;
-        var words = rule.Highlight != HighlightStyle.MessageOnly && e.Alert.Hits.Count > 0;
-
         var start = ImGui.GetCursorScreenPos();
         var width = ImGui.GetContentRegionAvail().X;
+        var hits = words ? e.Alert.Hits : [];
+        var height = custom
+            ? GetLayout(e.Text, hits, width).Lines * ImGui.GetTextLineHeight()
+            : ImGui.CalcTextSize(e.Text, false, width).Y;
 
-        if (tint)
+        // Alert tint: background + coloured bar on the left, like a Discord mention.
+        if (rule != null && rule.Highlight != HighlightStyle.WordsOnly)
         {
-            // Measure first so the background goes behind the text.
-            var height = words ? RichTextHeight(e.Text, width) : ImGui.CalcTextSize(e.Text, false, width).Y;
             var dl = ImGui.GetWindowDrawList();
             var tl = start - new Vector2(10, 1);
             var br = start + new Vector2(width + 6, height + 1);
@@ -858,9 +971,9 @@ public sealed unsafe class ChatWindow : Window
             dl.AddRectFilled(tl, new Vector2(tl.X + 3, br.Y), U32(rule.Color), 1.5f);
         }
 
-        if (words)
+        if (custom)
         {
-            DrawRichText(e.Text, color, e.Alert.Hits, rule.Color, width);
+            DrawRichText(e.Text, color, hits, rule?.Color ?? color, width);
         }
         else
         {
@@ -923,38 +1036,95 @@ public sealed unsafe class ChatWindow : Window
         return placed;
     }
 
-    private static float RichTextHeight(string text, float width)
-    {
-        var layout = Layout(text, [], width);
-        var lines = layout.Count == 0 ? 1 : layout[^1].Line + 1;
-        return lines * ImGui.GetTextLineHeight();
-    }
-
-    private static void DrawRichText(string text, Vector4 color, List<AlertHit> hits, Vector4 hitColor, float width)
+    /// <summary>Wrapped text drawn word by word: outline and alert word highlights. Skips drawing when off screen.</summary>
+    private void DrawRichText(string text, Vector4 color, List<AlertHit> hits, Vector4 hitColor, float width)
     {
         var dl = ImGui.GetWindowDrawList();
         var origin = ImGui.GetCursorScreenPos();
         var lineH = ImGui.GetTextLineHeight();
-        var layout = Layout(text, hits, width);
+        var layout = GetLayout(text, hits, width);
+        var size = new Vector2(width, layout.Lines * lineH);
 
-        foreach (var (piece, hit, x, line) in layout)
+        if (ImGui.IsRectVisible(origin, origin + size))
         {
-            var p = origin + new Vector2(x, line * lineH);
-            if (hit)
+            foreach (var (piece, hit, x, line) in layout.Items)
             {
-                var size = ImGui.CalcTextSize(piece, false, -1f);
-                dl.AddRectFilled(p - new Vector2(2, 0), p + size + new Vector2(2, 0), U32(hitColor with { W = 0.30f }), 3f);
-                dl.AddText(p, U32(hitColor), piece);
-            }
-            else
-            {
-                dl.AddText(p, U32(color), piece);
+                var p = origin + new Vector2(x, line * lineH);
+                if (hit)
+                {
+                    var psz = ImGui.CalcTextSize(piece, false, -1f);
+                    dl.AddRectFilled(p - new Vector2(2, 0), p + psz + new Vector2(2, 0), U32(hitColor with { W = 0.30f }), 3f);
+                    Txt(dl, p, hitColor, piece);
+                }
+                else if (piece.Length > 0 && !char.IsWhiteSpace(piece[0]))
+                {
+                    Txt(dl, p, color, piece);
+                }
             }
         }
 
-        var lines = layout.Count == 0 ? 1 : layout[^1].Line + 1;
         // Reserve the space (and give hover/right-click something to hit).
-        ImGui.Dummy(new Vector2(width, lines * lineH));
+        ImGui.Dummy(size);
+    }
+
+    // ------------------------------------------------------------------ outlined text
+
+    /// <summary>Chat text colour, or the single text colour if that's switched on.</summary>
+    private Vector4 Chat(Vector4 c) => T.UseSingleTextColor ? T.SingleTextColor with { W = T.SingleTextColor.W * c.W } : c;
+
+    /// <summary>Draws text at a position, with the theme's outline if that's switched on.</summary>
+    private void Txt(ImDrawListPtr dl, Vector2 pos, Vector4 col, string text)
+    {
+        if (T.OutlineText && col.W > 0.05f)
+        {
+            var oc = U32(T.OutlineColor with { W = T.OutlineColor.W * col.W });
+            var t = Math.Clamp(T.OutlineThickness, 0.5f, 3f);
+            for (var dx = -1; dx <= 1; dx++)
+                for (var dy = -1; dy <= 1; dy++)
+                    if (dx != 0 || dy != 0)
+                        dl.AddText(pos + new Vector2(dx * t, dy * t), oc, text);
+        }
+        dl.AddText(pos, U32(col), text);
+    }
+
+    private void Txt(ImDrawListPtr dl, Vector2 pos, uint col, string text) =>
+        Txt(dl, pos, ImGui.ColorConvertU32ToFloat4(col), text);
+
+    /// <summary>A line of chat text in a colour (outlined if enabled). Works with SameLine like ImGui.TextColored.</summary>
+    private void Label(Vector4 col, string text)
+    {
+        col = Chat(col);
+        if (!T.OutlineText)
+        {
+            ImGui.TextColored(col, text);
+            return;
+        }
+        Txt(ImGui.GetWindowDrawList(), ImGui.GetCursorScreenPos(), col, text);
+        ImGui.Dummy(ImGui.CalcTextSize(text));
+    }
+
+    // Word layout for wrapped text is cached per message, so outlined/highlighted chat stays fast.
+    private sealed class LayoutCache
+    {
+        public float Width;
+        public float FontSize;
+        public int HitsKey;
+        public List<(string Piece, bool Hit, float X, int Line)> Items = [];
+        public int Lines;
+    }
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, LayoutCache> layoutCache = new();
+
+    private LayoutCache GetLayout(string text, List<AlertHit> hits, float width)
+    {
+        var size = ImGui.GetFontSize();
+        var hk = hits.Aggregate(17, (h, x) => h * 31 + x.Start * 7 + x.Length);
+        if (layoutCache.TryGetValue(text, out var c) && Math.Abs(c.Width - width) < 0.5f && c.FontSize == size && c.HitsKey == hk)
+            return c;
+        var items = Layout(text, hits, width);
+        c = new LayoutCache { Width = width, FontSize = size, HitsKey = hk, Items = items, Lines = items.Count == 0 ? 1 : items[^1].Line + 1 };
+        layoutCache.AddOrUpdate(text, c);
+        return c;
     }
 
     private static string? ChannelTag(ChatEntry e)
@@ -1261,11 +1431,11 @@ public sealed unsafe class ChatWindow : Window
         var header = suggestions.Count > shown
             ? $"COMMANDS MATCHING {input.ToUpperInvariant()}  ({suggestionIndex + 1}/{suggestions.Count})"
             : $"COMMANDS MATCHING {input.ToUpperInvariant()}";
-        dl.AddText(tl + new Vector2(10, 5), U32(T.MutedText), header);
+        Txt(dl, tl + new Vector2(10, 5), U32(T.MutedText), header);
         const string keys = "Tab: next · Shift+Tab: back · Enter: use · Esc: hide";
         var keysW = ImGui.CalcTextSize(keys).X;
         if (keysW + ImGui.CalcTextSize(header).X + 40 < width)
-            dl.AddText(new Vector2(br.X - keysW - 10, tl.Y + 5), U32(T.MutedText with { W = T.MutedText.W * 0.7f }), keys);
+            Txt(dl, new Vector2(br.X - keysW - 10, tl.Y + 5), U32(T.MutedText with { W = T.MutedText.W * 0.7f }), keys);
 
         // Mouse: hover highlights, wheel scrolls, click uses.
         var mouse = ImGui.GetMousePos();
@@ -1298,23 +1468,23 @@ public sealed unsafe class ChatWindow : Window
             // Line 1: command, its short forms, and where it comes from.
             var x = rtl.X + 8;
             var y = rtl.Y + 3;
-            dl.AddText(new Vector2(x, y), U32(T.HeaderText), s.Command);
+            Txt(dl, new Vector2(x, y), U32(T.HeaderText), s.Command);
             x += ImGui.CalcTextSize(s.Command).X + 10;
             if (s.Aliases.Length > 0)
             {
                 var aliases = string.Join("  ", s.Aliases);
-                dl.AddText(new Vector2(x, y), U32(T.MutedText), aliases);
+                Txt(dl, new Vector2(x, y), U32(T.MutedText), aliases);
                 x += ImGui.CalcTextSize(aliases).X + 10;
             }
             var source = s.Source ?? "Game";
             var sourceW = ImGui.CalcTextSize(source).X;
-            dl.AddText(new Vector2(MathF.Max(x, rbr.X - sourceW - 8), y),
+            Txt(dl, new Vector2(MathF.Max(x, rbr.X - sourceW - 8), y),
                 U32(s.Source == null ? T.MutedText : T.ActionButton), source);
 
             // Line 2: what it does.
             var desc = string.IsNullOrEmpty(s.Description) ? "(no description)" : s.Description;
             dl.PushClipRect(rtl, rbr, true);
-            dl.AddText(new Vector2(rtl.X + 8, y + lineH + 1), U32(T.MutedText), desc);
+            Txt(dl, new Vector2(rtl.X + 8, y + lineH + 1), U32(T.MutedText), desc);
             dl.PopClipRect();
         }
 

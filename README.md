@@ -43,6 +43,11 @@ XIVChatHub is a chat window laid out like Discord:
   the message box, rail buttons, badges, the whisper alert pulse, and each channel's colour. Lower
   the alpha for a see-through window. Presets: Discord Dark, Discord Light, Midnight, and Eorzea
   (see-through, closer to the game's style). You can also right-click any channel → Colour.
+- **Outlined text** (Settings → Appearance → Text style): give all chat text (names, messages,
+  timestamps, tags, the channel bar, controls and command list) an outline in any colour and
+  thickness, and optionally use **one colour for all text**. One click sets **white text with a
+  black outline**, which is readable on any background. "Outline only" keeps your channel and
+  people colours. The box you're typing in isn't outlined.
 - **People colours:** give friends (or yourself) their own colour. It shows on their name in
   *every* channel (Say, Party, FC…) and in tells (`You >> Them` uses your colour and theirs).
   Tell text stays your tell colour unless you tick "Colour the text of their tells too". Their
@@ -60,8 +65,10 @@ XIVChatHub is a chat window laid out like Discord:
   chat slang, FFXIV terms, and names from the game's own data (places, jobs, worlds, duties,
   items, NPCs, mounts, minions), and it learns the names of people it sees in chat.
   Slash commands, `<t>` placeholders, links and ALL-CAPS abbreviations are skipped.
-- **Your own messages never notify.** Lines you send in Say, Party, FC and so on don't count as
-  unread, and sending a message in a channel (or replying to a whisper) marks it as read.
+- **Your own messages never notify.** Lines you send in Say, Party, FC and so on (including
+  `/fc …` typed from any tab) don't count as unread, and sending a message in a channel (or
+  replying to a whisper) marks it as read. Your lines are recognised even when the game shows your
+  name abbreviated, and they're shown with your full name (so your own colour applies).
 - **Chat alerts** (Settings → **Alerts**), like the Chat Alerts plugin:
   - **Your name:** first, last and/or full name plus any nicknames. On by default.
   - **Your own alerts:** words or phrases (comma-separated), or a regex. Options for whole words
@@ -100,8 +107,11 @@ XIVChatHub is a chat window laid out like Discord:
   icons; at 110 px and wider it shows named rows: ALL, Say, Party, Free Company, Linkshell 1…
   **Whisper buttons** can show initials, first name, full name, or a **nickname** you set
   (right-click a whisper button → Nickname). Names that don't fit are shortened with "…".
-- **Lock the window** so it can't be moved or resized: click the lock icon in the title bar,
-  use Settings → General, or type `/xivchathub lock` (and `/xivchathub unlock`).
+- **No title bar.** The window controls live in a strip pinned to the **bottom-left** corner,
+  under the channel bar: **Move** (drag it to reposition the window), **Lock** (no moving or
+  resizing; also in Settings → General or `/xivchathub lock` / `unlock`), **Settings**, and
+  **Close** (reopen with `/xivchathub`). Resize from the window's edges. The channels and whispers
+  above the strip scroll if there are too many to fit.
 - You can optionally hide the game's own chat log while XIVChatHub is open (Settings).
 
 Commands: `/xivchathub` toggles the window, `/xivchathub config` opens settings and
@@ -130,6 +140,15 @@ The build output in `XIVChatHub/bin/Release/` contains `XIVChatHub.dll` and `XIV
    `XIVChatHub\bin\Release\XIVChatHub.dll` under **Dev Plugin Locations**. Then save.
 2. Type `/xlplugins`, go to **Dev Tools → Installed Dev Plugins** and enable **XIVChatHub**.
 3. After you rebuild, toggle the plugin off and on (or turn on auto-reload) to pick up changes.
+
+## Updating the repo from a downloaded zip
+
+`update.ps1` takes the newest `XIVChatHub-source*.zip` from your Downloads folder (any `(1)`, `(2)`…
+copy), extracts it over the repo, deletes all the downloaded copies, then commits and pushes:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File D:\Dev\XIVChatHub\update.ps1 "What changed"
+```
 
 ## Releases and installing in game
 

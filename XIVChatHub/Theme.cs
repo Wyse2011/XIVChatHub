@@ -34,6 +34,16 @@ public class Theme
     public Vector4 OtherColor { get; set; }
     public Vector4 SpellError { get; set; }
 
+    // Text style
+    /// <summary>Draw an outline around all chat text (names, messages, timestamps, the channel bar…).</summary>
+    public bool OutlineText { get; set; }
+    public Vector4 OutlineColor { get; set; } = new(0f, 0f, 0f, 1f);
+    /// <summary>Outline thickness in pixels (0.5–3).</summary>
+    public float OutlineThickness { get; set; } = 1f;
+    /// <summary>Use one colour for every bit of chat text instead of channel/person colours.</summary>
+    public bool UseSingleTextColor { get; set; }
+    public Vector4 SingleTextColor { get; set; } = new(1f, 1f, 1f, 1f);
+
     /// <summary>If true, message text uses its channel's colour; otherwise it uses <see cref="Text"/>.</summary>
     public bool ColorMessageTextByChannel { get; set; }
 

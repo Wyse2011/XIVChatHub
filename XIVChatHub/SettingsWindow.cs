@@ -81,7 +81,7 @@ public sealed class SettingsWindow : Window
         Section("Window");
         changed |= Checkbox("Open XIVChatHub when the plugin loads", c.OpenOnLoad, v => c.OpenOnLoad = v);
         changed |= Checkbox("Lock the chat window (no moving or resizing)", c.LockWindow, v => c.LockWindow = v);
-        Help("Also: the lock icon in the window's title bar, or /xivchathub lock.");
+        Help("Also: the lock button in the bottom-left corner of the chat window, or /xivchathub lock.");
         changed |= Checkbox("Hide the game's chat log while XIVChatHub is open", c.HideVanillaChat, v => c.HideVanillaChat = v);
         changed |= Checkbox("Enter, / and Reply type in XIVChatHub instead of the game's chat box", c.EnterOpensChatHub, v => c.EnterOpensChatHub = v);
         Help("Whenever XIVChatHub is open (or the game's chat is hidden): when the game would open its own " +
@@ -667,6 +667,63 @@ public sealed class SettingsWindow : Window
         if (ImGui.Button("Default##size")) { C.TextSizePx = 0; C.Save(); }
         ImGui.TextDisabled("Applies to messages, the header and the message box.");
 
+        Section("Text style");
+        {
+            var t0 = C.Theme;
+            var styleChanged = false;
+            if (ImGui.Button("White text, black outline"))
+            {
+                t0.UseSingleTextColor = true;
+                t0.SingleTextColor = new Vector4(1, 1, 1, 1);
+                t0.OutlineText = true;
+                t0.OutlineColor = new Vector4(0, 0, 0, 1);
+                t0.OutlineThickness = 1f;
+                styleChanged = true;
+            }
+            Help("Readable on any background. Turns on the outline and one colour for all text.");
+            ImGui.SameLine();
+            if (ImGui.Button("Outline only (keep colours)"))
+            {
+                t0.UseSingleTextColor = false;
+                t0.OutlineText = true;
+                t0.OutlineColor = new Vector4(0, 0, 0, 1);
+                styleChanged = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("Plain"))
+            {
+                t0.UseSingleTextColor = false;
+                t0.OutlineText = false;
+                styleChanged = true;
+            }
+
+            styleChanged |= Checkbox("Outline text", t0.OutlineText, v => t0.OutlineText = v);
+            if (t0.OutlineText)
+            {
+                ImGui.SameLine();
+                styleChanged |= Color("##outlinecol", t0.OutlineColor, v => t0.OutlineColor = v);
+                ImGui.SameLine();
+                var th = t0.OutlineThickness;
+                ImGui.SetNextItemWidth(140);
+                if (ImGui.SliderFloat("Thickness", ref th, 0.5f, 3f, "%.1f px"))
+                    t0.OutlineThickness = th;
+                styleChanged |= ImGui.IsItemDeactivatedAfterEdit();
+            }
+
+            styleChanged |= Checkbox("One colour for all chat text", t0.UseSingleTextColor, v => t0.UseSingleTextColor = v);
+            Help("Names, messages, timestamps and tags all use this colour (alert highlights keep theirs). " +
+                 "Leave it off to keep channel and people colours.");
+            if (t0.UseSingleTextColor)
+            {
+                ImGui.SameLine();
+                styleChanged |= Color("##singlecol", t0.SingleTextColor, v => t0.SingleTextColor = v);
+            }
+            ImGui.TextDisabled("The outline applies to chat, the channel bar, the controls and the command list. " +
+                               "The text you're typing isn't outlined (ImGui draws that box itself).");
+            if (styleChanged)
+                C.Save();
+        }
+
         Section("Channel bar");
         var rail = Math.Clamp(C.RailWidth, ChatWindow.RailMin, ChatWindow.RailMax);
         ImGui.SetNextItemWidth(220);
@@ -696,11 +753,19 @@ public sealed class SettingsWindow : Window
         ImGui.SameLine();
         if (ImGui.Button("Apply preset"))
         {
-            C.Theme = Theme.Presets[presetIndex].Make();
+            // Keep your text style (outline / single colour) when switching colour presets.
+            var old = C.Theme;
+            var fresh = Theme.Presets[presetIndex].Make();
+            fresh.OutlineText = old.OutlineText;
+            fresh.OutlineColor = old.OutlineColor;
+            fresh.OutlineThickness = old.OutlineThickness;
+            fresh.UseSingleTextColor = old.UseSingleTextColor;
+            fresh.SingleTextColor = old.SingleTextColor;
+            C.Theme = fresh;
             C.Save();
             t = C.Theme;
         }
-        ImGui.TextDisabled("Applying a preset replaces all the colours below.");
+        ImGui.TextDisabled("Applying a preset replaces all the colours below (your text style is kept).");
 
         var changed = false;
 

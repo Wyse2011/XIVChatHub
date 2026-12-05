@@ -180,7 +180,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         // Your own lines never notify. The game usually says so via SourceKind; the name check
         // covers channels where it doesn't. (Outgoing tells are handled separately below.)
-        sentByMe |= IsMe(senderName, senderWorld);
+        // Several independent signs that a line is yours (any one is enough):
+        //  - the game flagged it (SourceKind, checked by the caller);
+        //  - the name matches your character;
+        //  - it's in a player channel but the name isn't a clickable player link — the game
+        //    links everyone's name except your own (and your name may be shown abbreviated,
+        //    e.g. "Wyse ★", depending on your log name settings);
+        //  - it's an echo of something you just sent from XIVChatHub.
+        var playerChannel = Channels.ForType(type) is { } pch && pch != ChannelId.System;
+        sentByMe |= IsMe(senderName, senderWorld) ||
+                    (player == null && playerChannel && senderName.Length > 0) ||
+                    WasJustSentByMe(messageSe.TextValue);
 
         // People's names aren't misspellings.
         if (player != null && namesTaughtToSpellChecker.Add(senderName))
@@ -202,7 +212,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             Time = time,
             Type = type,
-            Sender = outgoing ? (PlayerState.CharacterName ?? "You") : senderName,
+            // Your own lines show your full name (the game may abbreviate it), so your colour applies.
+            Sender = outgoing || sentByMe ? (PlayerState.CharacterName ?? senderName) : senderName,
             // Your own lines carry your home world, so a colour you gave yourself (Name@World) matches.
             SenderWorld = outgoing || (sentByMe && string.IsNullOrEmpty(senderWorld)) ? MyHomeWorld() : senderWorld,
             Target = outgoing ? senderName : "",
@@ -391,7 +402,57 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // ---------------------------------------------------------------- sending
 
     /// <summary>Queues text to be sent through the game's chat box on the next framework tick.</summary>
-    public void Send(string text) => Framework.RunOnFrameworkThread(() => ChatSender.Send(text));
+    public void Send(string text)
+    {
+        RememberSent(text);
+        Framework.RunOnFrameworkThread(() => ChatSender.Send(text));
+    }
+
+    // Recently sent message bodies, so their echo from the game is recognised as yours.
+    private readonly List<(string Body, long Tick)> recentlySent = new();
+    private readonly Lock sentLock = new();
+
+    private void RememberSent(string text)
+    {
+        // "/fc hello there" → "hello there"; plain text stays as is.
+        var body = text;
+        if (body.StartsWith('/'))
+        {
+            var space = body.IndexOf(' ');
+            if (space < 0) return; // a bare command: nothing will echo back
+            body = body[(space + 1)..];
+            // "/tell Name@World hi": the name is part of the command, not the message
+            var cmd = text[..space].ToLowerInvariant();
+            if (cmd is "/t" or "/tell")
+            {
+                var at = body.IndexOf('@');
+                var next = at >= 0 ? body.IndexOf(' ', at) : -1;
+                body = next >= 0 ? body[(next + 1)..] : body;
+            }
+        }
+        body = body.Trim();
+        if (body.Length == 0) return;
+
+        lock (sentLock)
+        {
+            var now = Environment.TickCount64;
+            recentlySent.RemoveAll(x => now - x.Tick > 15_000);
+            recentlySent.Add((body, now));
+        }
+    }
+
+    private bool WasJustSentByMe(string text)
+    {
+        var t = text.Trim();
+        lock (sentLock)
+        {
+            var now = Environment.TickCount64;
+            var i = recentlySent.FindIndex(x => now - x.Tick <= 15_000 && string.Equals(x.Body, t, StringComparison.Ordinal));
+            if (i < 0) return false;
+            recentlySent.RemoveAt(i); // each send matches one echo
+            return true;
+        }
+    }
 
     // ---------------------------------------------------------------- vanilla chat visibility
 
