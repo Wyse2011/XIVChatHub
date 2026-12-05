@@ -189,16 +189,63 @@ public sealed unsafe class ChatWindow : Window
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, T.MainBackground);
+
+        if (coveredByGame && Config.GameOverlap == GameOverlapMode.Fade && !IsTyping)
+        {
+            ImGui.PushStyleVar(ImGuiStyleVar.Alpha, Math.Clamp(Config.GameOverlapOpacity, 0.05f, 1f));
+            fadedThisFrame = true;
+        }
     }
 
     public override void PostDraw()
     {
         ImGui.PopStyleColor();
         ImGui.PopStyleVar();
+        if (fadedThisFrame)
+        {
+            ImGui.PopStyleVar();
+            fadedThisFrame = false;
+        }
+    }
+
+    // ------------------------------------------------------------------ game windows on top
+
+    // Where the chat was last frame (screen coordinates).
+    private Vector2 lastWinMin, lastWinMax;
+    private bool coveredByGame;
+    private bool fadedThisFrame;
+    private long coveredCheckedTick;
+
+    /// <summary>
+    /// The game's map, inventory and other windows are drawn underneath every plugin. When one is
+    /// open over the chat, hide the chat (or fade it) so the game window can be used.
+    /// </summary>
+    public override bool DrawConditions()
+    {
+        if (Config.GameOverlap == GameOverlapMode.Nothing || lastWinMax == Vector2.Zero)
+        {
+            coveredByGame = false;
+            return true;
+        }
+
+        var now = Environment.TickCount64;
+        if (now - coveredCheckedTick > 100)
+        {
+            coveredCheckedTick = now;
+            try { coveredByGame = GameWindows.Overlapping(lastWinMin, lastWinMax).Count > 0; }
+            catch { coveredByGame = false; }
+        }
+
+        // Typing (or about to): always show, on top, so you can see what you write.
+        if (IsTyping || refocusInput)
+            return true;
+        return !(coveredByGame && Config.GameOverlap == GameOverlapMode.Hide);
     }
 
     public override void Draw()
     {
+        lastWinMin = ImGui.GetWindowPos();
+        lastWinMax = lastWinMin + ImGui.GetWindowSize();
         lock (Store.Lock)
         {
             // Whatever is on screen counts as read.

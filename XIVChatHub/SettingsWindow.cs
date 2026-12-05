@@ -84,6 +84,29 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Keep the chat behind other plugin windows", c.StayBehindOtherWindows, v => c.StayBehindOtherWindows = v);
         Help("Like the game's own chat: windows and buttons from other plugins (Lifestream, etc.) stay on top, " +
              "even while you're typing here. Untick to bring the chat to the front when you use it.");
+
+        ImGui.TextUnformatted("When a game window (map, inventory…) opens over the chat:");
+        var modes = new[] { "Hide the chat until it's gone", "Make the chat see-through", "Do nothing" };
+        var mode = (int)c.GameOverlap;
+        ImGui.SetNextItemWidth(260);
+        if (ImGui.Combo("##gameoverlap", ref mode, modes, modes.Length))
+        {
+            c.GameOverlap = (GameOverlapMode)mode;
+            changed = true;
+        }
+        if (c.GameOverlap == GameOverlapMode.Fade)
+        {
+            var op = c.GameOverlapOpacity * 100f;
+            ImGui.SetNextItemWidth(260);
+            if (ImGui.SliderFloat("See-through amount##overlapop", ref op, 5f, 90f, "%.0f%% visible"))
+            {
+                c.GameOverlapOpacity = op / 100f;
+                changed = true;
+            }
+        }
+        Help("Plugins are always drawn on top of the game's own windows, so the chat would cover them. " +
+             "Hiding works best: the chat comes back when the game window closes or is moved off it, " +
+             "and shows up anyway as soon as you start typing. See-through still catches your clicks.");
         Help("Also: the lock button in the bottom-left corner of the chat window, or /xivchathub lock.");
         changed |= Checkbox("Hide the game's chat log while XIVChatHub is open", c.HideVanillaChat, v => c.HideVanillaChat = v);
         changed |= Checkbox("Enter, / and Reply type in XIVChatHub instead of the game's chat box", c.EnterOpensChatHub, v => c.EnterOpensChatHub = v);
