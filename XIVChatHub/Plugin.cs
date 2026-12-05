@@ -52,6 +52,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public ChatWindow ChatWindow { get; }
     public SettingsWindow SettingsWindow { get; }
     public CommandGuideWindow GuideWindow { get; }
+    public HelpWindow HelpWindow { get; }
 
     public Plugin()
     {
@@ -69,13 +70,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
         ChatWindow = new ChatWindow(this);
         SettingsWindow = new SettingsWindow(this);
         GuideWindow = new CommandGuideWindow(this);
+        HelpWindow = new HelpWindow(this);
         WindowSystem.AddWindow(ChatWindow);
         WindowSystem.AddWindow(SettingsWindow);
         WindowSystem.AddWindow(GuideWindow);
+        WindowSystem.AddWindow(HelpWindow);
 
         CommandManager.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history. \"/xivchathub lock\" / \"unlock\" locks the window in place. \"/xivchathub guide\" opens the Command Guide.",
+            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history. \"/xivchathub lock\" / \"unlock\" locks the window in place. \"/xivchathub guide\" opens the Command Guide. \"/xivchathub help\" shows how everything works.",
         });
         CommandManager.AddHandler(ShortCommand, new CommandInfo(OnCommand)
         {
@@ -100,6 +103,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Framework.Update += OnFrameworkUpdate;
 
         ChatWindow.IsOpen = Config.OpenOnLoad;
+
+        // First time: show how everything works.
+        if (!Config.HelpShown)
+        {
+            HelpWindow.IsOpen = true;
+            Config.HelpShown = true;
+            Config.Save();
+        }
         ApplyGposeVisibility();
     }
 
@@ -137,9 +148,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
         }
 
-        if (a.Equals("guide", StringComparison.OrdinalIgnoreCase) || a.Equals("help", StringComparison.OrdinalIgnoreCase))
+        if (a.Equals("guide", StringComparison.OrdinalIgnoreCase))
         {
             GuideWindow.Toggle();
+            return;
+        }
+
+        if (a.Equals("help", StringComparison.OrdinalIgnoreCase))
+        {
+            HelpWindow.Toggle();
             return;
         }
 

@@ -24,7 +24,7 @@ Then open `/xlplugins`, search for **XIVChatHub** and click **Install**. Updates
 - **Smarter typing:** spell check, `/` command suggestions (game, emotes you've unlocked, plugins), a Command Guide, and auto-translate (Tab).
 - **Control what you see:** filter the ALL feed by chat type, mute channels or people, and your own messages never notify you.
 
-**Commands:** `/xivchathub` (or `/chathub`) toggles the window. Add `config`, `guide`, `plugins`, `lock` / `unlock`, or `reload` for those options.
+**Commands:** `/xivchathub` (or `/chathub`) toggles the window. Add `help`, `config`, `guide`, `plugins`, `lock` / `unlock`, or `reload` for those options. New here? Click **Help** (?) at the bottom left.
 
 ## Building
 

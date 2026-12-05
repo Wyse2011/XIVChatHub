@@ -364,7 +364,7 @@ public sealed unsafe class ChatWindow : Window
 
     private const float FooterIcon = 28f;
     private const float FooterGap = 6f;
-    private const int FooterButtons = 4;
+    private const int FooterButtons = 5;
 
     private int FooterColumns => Math.Max(1, (int)((RailWidth - 12f + FooterGap) / (FooterIcon + FooterGap)));
 
@@ -376,7 +376,7 @@ public sealed unsafe class ChatWindow : Window
         return GuideRowHeight + 8f + rows * FooterIcon + (rows - 1) * FooterGap + 16f;
     }
 
-    /// <summary>Move · Lock · Settings · Close, anchored to the bottom-left of the window.</summary>
+    /// <summary>Move · Lock · Settings · Help · Close, anchored to the bottom-left of the window.</summary>
     private void DrawRailFooter(float height)
     {
         var dl = ImGui.GetWindowDrawList();
@@ -422,7 +422,11 @@ public sealed unsafe class ChatWindow : Window
         if (FooterButton("settings", Slot(2), FontAwesomeIcon.Cog, "Settings").Clicked)
             plugin.SettingsWindow.Toggle();
 
-        if (FooterButton("close", Slot(3), FontAwesomeIcon.Times, "Close XIVChatHub (reopen with /xivchathub)").Clicked)
+        if (FooterButton("help", Slot(3), FontAwesomeIcon.QuestionCircle, "Help: how to change colours, set up pads, and more",
+                highlight: plugin.HelpWindow.IsOpen).Clicked)
+            plugin.HelpWindow.Toggle();
+
+        if (FooterButton("close", Slot(4), FontAwesomeIcon.Times, "Close XIVChatHub (reopen with /xivchathub)").Clicked)
             IsOpen = false;
 
         ImGui.SetCursorScreenPos(p + new Vector2(0, height));

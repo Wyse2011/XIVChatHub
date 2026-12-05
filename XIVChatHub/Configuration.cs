@@ -32,6 +32,9 @@ public class Configuration : IPluginConfiguration
     public string? NicknameFor(string key) =>
         WhisperNicknames.TryGetValue(key.ToLowerInvariant(), out var n) && !string.IsNullOrWhiteSpace(n) ? n : null;
 
+    /// <summary>The Help window has been shown once (it opens by itself the first time).</summary>
+    public bool HelpShown { get; set; }
+
     /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
     public bool ShowInGpose { get; set; } = true;
 
