@@ -2103,6 +2103,7 @@ public sealed unsafe class ChatWindow : Window
         }
 
         UpdateSuggestions();
+        HandleHistoryKeys();
 
         // Shift+Enter makes a new line too (ImGui only knows Ctrl+Enter).
         var io = ImGui.GetIO();
@@ -2180,6 +2181,7 @@ public sealed unsafe class ChatWindow : Window
         // "/s", "/fc", "/p"… on their own switch channel, like the game's chat box.
         if (CommandChannels.TryGetValue(text, out var switchTo))
         {
+            RecordHistory(text);
             SwitchChannel(switchTo, view);
             ClearPost();
             input = "";
@@ -2208,6 +2210,7 @@ public sealed unsafe class ChatWindow : Window
                 ShowInputError(err);
                 return;
             }
+            RecordHistory(text);
             plugin.Send(single);
             ClearPost();
             input = "";
@@ -2237,6 +2240,8 @@ public sealed unsafe class ChatWindow : Window
             return;
         }
 
+        if (postIndex == 0)
+            RecordHistory(text);
         plugin.Send(outgoing);
         postIndex++;
         inputError = null;
@@ -2302,6 +2307,76 @@ public sealed unsafe class ChatWindow : Window
             return;
         Config.LastView = key;
         Config.Save();
+    }
+
+    // ------------------------------------------------------------------ sent history (Up / Down)
+
+    private readonly List<string> sentHistory = new();
+    private int historyIndex = -1;       // which one is in the box; -1 = not browsing
+    private string? historyShown;        // the text we put there (typing anything stops browsing)
+    private string? historyReplace;      // waiting to be swapped into the box
+
+    /// <summary>Remembers what you sent, like the game's chat box does.</summary>
+    private void RecordHistory(string text)
+    {
+        text = text.Trim();
+        historyIndex = -1;
+        historyShown = null;
+        if (text.Length == 0)
+            return;
+        if (sentHistory.Count > 0 && sentHistory[^1] == text)
+            return;
+        sentHistory.Remove(text);
+        sentHistory.Add(text);
+        if (sentHistory.Count > 100)
+            sentHistory.RemoveAt(0);
+    }
+
+    /// <summary>
+    /// Up in an empty box brings back your last message; keep pressing for older ones, Down for
+    /// newer (past the newest empties the box). Only while the box is empty or still showing a
+    /// recalled message, so it never throws away something you're writing.
+    /// </summary>
+    private void HandleHistoryKeys()
+    {
+        if (!IsTyping || sentHistory.Count == 0 || suggestions.Count > 0)
+            return;
+        var io = ImGui.GetIO();
+        if (io.KeyCtrl || io.KeyAlt || io.KeyShift)
+            return;
+
+        var current = Logical(input).Trim();
+        var browsing = historyIndex >= 0 && current == historyShown;
+        if (!browsing)
+            historyIndex = -1;
+
+        if (ImGui.IsKeyPressed(ImGuiKey.UpArrow) && (current.Length == 0 || browsing))
+        {
+            historyIndex = historyIndex < 0 ? sentHistory.Count - 1 : Math.Max(0, historyIndex - 1);
+            ShowHistory(sentHistory[historyIndex]);
+        }
+        else if (ImGui.IsKeyPressed(ImGuiKey.DownArrow) && browsing)
+        {
+            if (historyIndex < sentHistory.Count - 1)
+            {
+                historyIndex++;
+                ShowHistory(sentHistory[historyIndex]);
+            }
+            else
+            {
+                historyIndex = -1;
+                historyShown = null;
+                historyReplace = "";
+            }
+        }
+    }
+
+    private void ShowHistory(string text)
+    {
+        ClearPost();
+        inputError = null;
+        historyShown = text;
+        historyReplace = text;
     }
 
     // ------------------------------------------------------------------ drafts
@@ -2872,6 +2947,16 @@ public sealed unsafe class ChatWindow : Window
 
             case ImGuiInputTextFlags.CallbackEdit:
                 RewrapBuffer(data, afterEdit: true);
+                break;
+
+            case ImGuiInputTextFlags.CallbackAlways when historyReplace != null:
+                // Up/Down picked an earlier message: swap it into the box, cursor at the end.
+                data.DeleteChars(0, data.BufTextLen);
+                data.InsertChars(0, historyReplace);
+                historyReplace = null;
+                RewrapBuffer(data, afterEdit: true);
+                data.CursorPos = data.BufTextLen;
+                data.SelectionStart = data.SelectionEnd = data.CursorPos;
                 break;
 
             case ImGuiInputTextFlags.CallbackAlways:
