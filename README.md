@@ -35,10 +35,15 @@ XIVChatHub is a chat window laid out like Discord:
 - Click a name to open a whisper with that person. Right-click a message to copy it or whisper
   the sender. Right-click a whisper button to **Pin** it (it stays after restart) or **Close** it.
   Use the **+** button to start a whisper with someone new.
+- **Picks up your existing chat.** When XIVChatHub loads (including after an update or a reload),
+  it reads everything the game's chat log is already holding and sorts it into channels and
+  whisper tabs. These lines don't count as unread and don't trigger alerts. Use
+  `/xivchathub reload`, or the button in settings, to re-read the history at any time.
 - You can optionally hide the game's own chat log while XIVChatHub is open (Settings).
 
 Commands: `/xivchathub` toggles the window, `/xivchathub config` opens settings and
-`/xivchathub tell First Last@World` opens a whisper tab. `/chathub` works as a short alias.
+`/xivchathub tell First Last@World` opens a whisper tab and `/xivchathub reload` re-reads the game's
+chat history. `/chathub` works as a short alias.
 
 ## Building
 
@@ -89,7 +94,10 @@ If you also have the dev-plugin version loaded, disable it, because both use the
 
 - Targets **Dalamud API 15**, the live version as of December 2026. It was compiled against
   Dalamud 15.0.4.2.
-- History only covers messages received while the plugin is loaded. It isn't saved to disk yet.
+- History comes from the game's own in-memory chat log: everything since you logged in, up to the
+  game's own limit. XIVChatHub doesn't save chat to disk yet, so earlier sessions aren't
+  included. Each channel keeps the newest 1,000 lines by default (General keeps 2,000). You can
+  change this in settings.
 - Messages are shown as plain text. Item links, map flags and party-finder links appear as their
   text but you can't click them yet.
 - When the vanilla chat is hidden, the game still owns the Enter key, so click XIVChatHub's input to

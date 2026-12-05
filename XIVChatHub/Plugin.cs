@@ -8,6 +8,7 @@ using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
 namespace XIVChatHub;
@@ -51,7 +52,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         CommandManager.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab.",
+            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history.",
         });
         CommandManager.AddHandler(ShortCommand, new CommandInfo(OnCommand)
         {
@@ -62,7 +63,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi += ChatWindow.Toggle;
         PluginInterface.UiBuilder.OpenConfigUi += SettingsWindow.Toggle;
 
-        ChatGui.ChatMessage += OnChatMessage;
+        // Read what the game's chat log already has, then start listening for new lines, in the
+        // same game tick so nothing is missed or doubled up.
+        Framework.RunOnFrameworkThread(() =>
+        {
+            if (Config.LoadGameHistory)
+                LoadGameHistory();
+            ChatGui.ChatMessage += OnChatMessage;
+        });
         Framework.Update += OnFrameworkUpdate;
 
         ChatWindow.IsOpen = Config.OpenOnLoad;
@@ -94,6 +102,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
         }
 
+        if (a.Equals("reload", StringComparison.OrdinalIgnoreCase) || a.Equals("history", StringComparison.OrdinalIgnoreCase))
+        {
+            ReloadGameHistory();
+            return;
+        }
+
         if (a.StartsWith("tell ", StringComparison.OrdinalIgnoreCase))
         {
             var target = a[5..].Trim();
@@ -113,42 +127,93 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         try
         {
-            var type = message.LogKind;
-            var senderSe = message.Sender;
-            var text = message.Message.TextValue;
-
-            var player = senderSe.Payloads.OfType<PlayerPayload>().FirstOrDefault();
-            var senderName = player?.PlayerName ?? CleanName(senderSe.TextValue);
-
-            var senderWorld = player?.World.ValueNullable?.Name.ExtractText() ?? "";
-
-            string? whisperKey = null;
-            var outgoing = type == XivChatType.TellOutgoing;
-            if (Channels.IsTell(type))
-            {
-                // For outgoing tells the game puts the *recipient* in the sender field, which is
-                // exactly what we want for grouping the conversation.
-                var world = senderWorld;
-                if (string.IsNullOrEmpty(world))
-                    world = PlayerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";
-                whisperKey = string.IsNullOrEmpty(world) ? senderName : $"{senderName}@{world}";
-            }
-
-            Store.Add(new ChatEntry
-            {
-                Time = DateTime.Now,
-                Type = type,
-                Sender = outgoing ? (PlayerState.CharacterName ?? "You") : senderName,
-                SenderWorld = outgoing ? "" : senderWorld,
-                Target = outgoing ? senderName : "",
-                Text = text,
-                Outgoing = outgoing,
-            }, whisperKey);
+            Ingest(message.LogKind, message.Sender, message.Message, DateTime.Now, fromHistory: false);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Failed to process chat message");
         }
+    }
+
+    /// <summary>Turns one game chat line into a ChatHub entry (live or from the game's history).</summary>
+    private void Ingest(XivChatType type, SeString senderSe, SeString messageSe, DateTime time, bool fromHistory)
+    {
+        var player = senderSe.Payloads.OfType<PlayerPayload>().FirstOrDefault();
+        var senderName = player?.PlayerName ?? CleanName(senderSe.TextValue);
+        var senderWorld = player?.World.ValueNullable?.Name.ExtractText() ?? "";
+
+        string? whisperKey = null;
+        var outgoing = type == XivChatType.TellOutgoing;
+        if (Channels.IsTell(type))
+        {
+            // For outgoing tells the game puts the *recipient* in the sender field, which is
+            // exactly what we want for grouping the conversation.
+            var world = senderWorld;
+            if (string.IsNullOrEmpty(world))
+                world = PlayerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";
+            whisperKey = string.IsNullOrEmpty(world) ? senderName : $"{senderName}@{world}";
+        }
+
+        Store.Add(new ChatEntry
+        {
+            Time = time,
+            Type = type,
+            Sender = outgoing ? (PlayerState.CharacterName ?? "You") : senderName,
+            SenderWorld = outgoing ? "" : senderWorld,
+            Target = outgoing ? senderName : "",
+            Text = messageSe.TextValue,
+            Outgoing = outgoing,
+        }, whisperKey, fromHistory);
+    }
+
+    // ---------------------------------------------------------------- game chat history
+
+    /// <summary>
+    /// Pulls every line the game's own chat log is currently holding (everything since you logged
+    /// in, up to the game's limit) into ChatHub. Must run on the framework thread.
+    /// </summary>
+    private int LoadGameHistory()
+    {
+        var logModule = RaptureLogModule.Instance();
+        if (logModule == null)
+            return 0;
+
+        var count = (int)logModule->GetLogMessageCount();
+        var loaded = 0;
+        for (var i = 0; i < count; i++)
+        {
+            try
+            {
+                if (!logModule->GetLogMessageDetail(i, out var sender, out var message, out var logKind,
+                        out _, out _, out var timestamp))
+                    continue;
+
+                var time = timestamp > 0
+                    ? DateTimeOffset.FromUnixTimeSeconds(timestamp).LocalDateTime
+                    : DateTime.Now;
+
+                Ingest((XivChatType)logKind, SeString.Parse(sender), SeString.Parse(message), time, fromHistory: true);
+                loaded++;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, $"Skipped chat history line {i}");
+            }
+        }
+
+        Log.Information($"Loaded {loaded} chat lines from the game's log");
+        return loaded;
+    }
+
+    /// <summary>Clears ChatHub and re-reads the game's chat log (keeps whisper tabs that are pinned).</summary>
+    public void ReloadGameHistory()
+    {
+        Framework.RunOnFrameworkThread(() =>
+        {
+            Store.ClearAll();
+            var n = LoadGameHistory();
+            ChatGui.Print($"[XIVChatHub] Loaded {n} lines of chat history from the game.");
+        });
     }
 
     private void OnWhisperAlert(WhisperThread thread)

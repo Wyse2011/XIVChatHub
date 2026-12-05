@@ -26,6 +26,15 @@ public sealed class SettingsWindow : Window
         if (c.HideVanillaChat)
             ImGui.TextWrapped("Tip: the game still owns the Enter key, so click XIVChatHub's message box to type.");
 
+
+        ImGui.Spacing();
+        ImGui.TextDisabled("History");
+        changed |= Checkbox("Load the game's existing chat log when XIVChatHub starts", c.LoadGameHistory, v => c.LoadGameHistory = v);
+        if (ImGui.Button("Reload history from the game now"))
+            plugin.ReloadGameHistory();
+        ImGui.SameLine();
+        ImGui.TextDisabled("(replaces what's shown)");
+
         ImGui.Spacing();
         ImGui.TextDisabled("Whispers");
         changed |= Checkbox("Open XIVChatHub when someone whispers you", c.OpenOnWhisper, v => c.OpenOnWhisper = v);

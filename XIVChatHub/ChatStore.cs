@@ -92,7 +92,11 @@ public sealed class ChatStore
     /// <summary>True if any message has arrived in this channel this session (used to hide empty linkshells).</summary>
     public bool HasActivity(ChannelId id) => channels[id].Count > 0;
 
-    public void Add(ChatEntry entry, string? whisperKey)
+    /// <param name="fromHistory">
+    /// True for lines read from the game's existing log on load: they fill channels and whisper
+    /// tabs but don't count as unread or trigger whisper alerts.
+    /// </param>
+    public void Add(ChatEntry entry, string? whisperKey, bool fromHistory = false)
     {
         lock (Lock)
         {
@@ -107,7 +111,7 @@ public sealed class ChatStore
 
                 var viewing = Selected.Whisper != null &&
                               string.Equals(Selected.Whisper, thread.Key, StringComparison.OrdinalIgnoreCase);
-                if (!entry.Outgoing && !viewing)
+                if (!entry.Outgoing && !viewing && !fromHistory)
                 {
                     thread.Unread++;
                     thread.AlertTick = Environment.TickCount64;
@@ -119,7 +123,7 @@ public sealed class ChatStore
             if (channel.HasValue)
             {
                 Append(channels[channel.Value], entry, max);
-                if (Selected.Channel != channel.Value && channel.Value != ChannelId.System)
+                if (Selected.Channel != channel.Value && channel.Value != ChannelId.System && !fromHistory)
                     unread[channel.Value]++;
             }
 
@@ -190,6 +194,37 @@ public sealed class ChatStore
     {
         lock (Lock)
             return WhisperOrder.Sum(t => t.Unread);
+    }
+
+    /// <summary>Empties every channel and drops unpinned whisper tabs.</summary>
+    public void ClearAll()
+    {
+        lock (Lock)
+        {
+            foreach (var id in channels.Keys)
+            {
+                channels[id].Clear();
+                unread[id] = 0;
+            }
+
+            foreach (var t in WhisperOrder.ToArray())
+            {
+                var pinned = config.PinnedWhispers.Any(k => string.Equals(k, t.Key, StringComparison.OrdinalIgnoreCase));
+                if (pinned)
+                {
+                    t.Messages.Clear();
+                    t.Unread = 0;
+                }
+                else
+                {
+                    whispers.Remove(t.Key);
+                    WhisperOrder.Remove(t);
+                }
+            }
+
+            if (Selected.Whisper != null && !whispers.ContainsKey(Selected.Whisper))
+                Selected = ViewKey.Of(ChannelId.General);
+        }
     }
 
     public void ClearChannel(ChannelId id)

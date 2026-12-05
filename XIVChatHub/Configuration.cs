@@ -19,6 +19,9 @@ public class Configuration : IPluginConfiguration
     /// <summary>Show every channel on the rail, even ones nobody has spoken in yet.</summary>
     public bool ShowEmptyChannels { get; set; } = false;
 
+    /// <summary>On load, pull in everything the game's chat log already holds.</summary>
+    public bool LoadGameHistory { get; set; } = true;
+
     public bool ShakeOnWhisper { get; set; } = true;
     public bool SoundOnWhisper { get; set; } = true;
 
