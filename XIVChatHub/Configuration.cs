@@ -12,13 +12,28 @@ public class Configuration : IPluginConfiguration
     public bool HideVanillaChat { get; set; } = false;
 
     /// <summary>
-    /// With the game's chat hidden: when the game would open its chat box (Enter, "/", reply…),
-    /// open XIVChatHub and type there instead.
+    /// When XIVChatHub is open or the game's chat is hidden: when the game would open its chat box
+    /// (Enter, "/", reply…), type in XIVChatHub instead.
     /// </summary>
     public bool EnterOpensChatHub { get; set; } = true;
 
     /// <summary>Suggest slash commands (game + plugins) while typing "/…".</summary>
     public bool CommandAutocomplete { get; set; } = true;
+
+    /// <summary>Width of the channel bar on the left. Narrow = icon buttons; wide (110+) = named rows.</summary>
+    public float RailWidth { get; set; } = 72f;
+
+    /// <summary>What whisper buttons show.</summary>
+    public WhisperLabelMode WhisperLabel { get; set; } = WhisperLabelMode.Initials;
+
+    /// <summary>Your nicknames for whisper partners (key: "name@world", lower-case).</summary>
+    public Dictionary<string, string> WhisperNicknames { get; set; } = new();
+
+    public string? NicknameFor(string key) =>
+        WhisperNicknames.TryGetValue(key.ToLowerInvariant(), out var n) && !string.IsNullOrWhiteSpace(n) ? n : null;
+
+    /// <summary>Lock the chat window so it can't be moved or resized.</summary>
+    public bool LockWindow { get; set; }
 
     /// <summary>Open the XIVChatHub window automatically when the plugin loads / you log in.</summary>
     public bool OpenOnLoad { get; set; } = true;
@@ -162,4 +177,13 @@ public class Configuration : IPluginConfiguration
         PlayerColorsChanged();
         Plugin.PluginInterface.SavePluginConfig(this);
     }
+}
+
+public enum WhisperLabelMode
+{
+    Initials,
+    FirstName,
+    FullName,
+    /// <summary>Your nickname for them; first name if you haven't set one.</summary>
+    Nickname,
 }

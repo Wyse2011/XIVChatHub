@@ -15,7 +15,8 @@ public sealed class SettingsWindow : Window
     private string wordFilter = "";
     private string newLineFilter = "";
 
-    public enum Tab { General, AllFeed, Alerts, Appearance, People, Spelling }
+    public enum Tab { General, AllFeed, Alerts, Commands, Appearance, People, Spelling }
+    private string commandFilter = "";
 
     private readonly FileDialogManager fileDialog = new();
     private string alertTestText = "hey, is anyone around?";
@@ -46,6 +47,7 @@ public sealed class SettingsWindow : Window
         TabItem(Tab.General, "General", DrawGeneral);
         TabItem(Tab.AllFeed, "ALL feed", DrawAllFeed);
         TabItem(Tab.Alerts, "Alerts", DrawAlerts);
+        TabItem(Tab.Commands, "Commands", DrawCommands);
         TabItem(Tab.Appearance, "Appearance", DrawAppearance);
         TabItem(Tab.People, "People", DrawPeople);
         TabItem(Tab.Spelling, "Spelling", DrawSpelling);
@@ -78,15 +80,12 @@ public sealed class SettingsWindow : Window
 
         Section("Window");
         changed |= Checkbox("Open XIVChatHub when the plugin loads", c.OpenOnLoad, v => c.OpenOnLoad = v);
+        changed |= Checkbox("Lock the chat window (no moving or resizing)", c.LockWindow, v => c.LockWindow = v);
+        Help("Also: the lock icon in the window's title bar, or /xivchathub lock.");
         changed |= Checkbox("Hide the game's chat log while XIVChatHub is open", c.HideVanillaChat, v => c.HideVanillaChat = v);
-        if (c.HideVanillaChat)
-        {
-            ImGui.Indent(20);
-            changed |= Checkbox("Enter (and /, Reply…) types in XIVChatHub instead", c.EnterOpensChatHub, v => c.EnterOpensChatHub = v);
-            Help("When the game would open its own chat box, XIVChatHub opens (if closed) and takes the typing, " +
-                 "including anything already typed like a \"/\".");
-            ImGui.Unindent(20);
-        }
+        changed |= Checkbox("Enter, / and Reply type in XIVChatHub instead of the game's chat box", c.EnterOpensChatHub, v => c.EnterOpensChatHub = v);
+        Help("Whenever XIVChatHub is open (or the game's chat is hidden): when the game would open its own " +
+             "chat box, XIVChatHub takes the typing instead, including a \"/\" you just pressed.");
         changed |= Checkbox("Suggest commands as I type \"/\"", c.CommandAutocomplete, v => c.CommandAutocomplete = v);
         Help("Game commands and commands from your installed plugins, with what each one does.");
 
@@ -568,6 +567,84 @@ public sealed class SettingsWindow : Window
     }
 
     // =====================================================================================
+    // Commands
+    // =====================================================================================
+
+    private void DrawCommands()
+    {
+        var c = C;
+        var cat = plugin.Commands;
+        if (Checkbox("Suggest commands as I type \"/\"", c.CommandAutocomplete, v => c.CommandAutocomplete = v))
+            c.Save();
+        ImGui.TextWrapped("Type / in XIVChatHub's message box to see suggestions. Tab / Shift+Tab (or Up/Down) " +
+                          "move through them, Enter uses the highlighted one, Esc hides the list.");
+
+        var plugins = cat.ByPlugin.ToList();
+        Section("Found");
+        ImGui.TextUnformatted($"{cat.PluginCount} plugin commands from {plugins.Count} plugins, and {cat.GameCount} game commands.");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Refresh"))
+            cat.Rebuild();
+        if (cat.LastError != null)
+            ImGui.TextColored(c.Theme.SpellError, cat.LastError);
+
+        ImGui.SetNextItemWidth(260);
+        ImGui.InputTextWithHint("##cmdfilter", "Filter (command, plugin or description)", ref commandFilter, 60);
+
+        bool Matches(CommandSuggestion s) =>
+            commandFilter.Length == 0 ||
+            s.Command.Contains(commandFilter, StringComparison.OrdinalIgnoreCase) ||
+            (s.Source?.Contains(commandFilter, StringComparison.OrdinalIgnoreCase) ?? false) ||
+            s.Description.Contains(commandFilter, StringComparison.OrdinalIgnoreCase) ||
+            s.Aliases.Any(a => a.Contains(commandFilter, StringComparison.OrdinalIgnoreCase));
+
+        Section("Plugin commands");
+        foreach (var group in plugins)
+        {
+            var cmds = group.Where(Matches).OrderBy(s => s.Command, StringComparer.OrdinalIgnoreCase).ToList();
+            if (cmds.Count == 0)
+                continue;
+            if (!ImGui.TreeNodeEx($"{group.Key}  ({cmds.Count})###pl{group.Key}",
+                    commandFilter.Length > 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None))
+                continue;
+            foreach (var s in cmds)
+                CommandRow(s);
+            ImGui.TreePop();
+        }
+
+        Section("Game commands");
+        if (ImGui.TreeNodeEx($"Game ({cat.GameCount})###game", commandFilter.Length > 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None))
+        {
+            foreach (var s in cat.All.Where(x => x.Source == null && Matches(x)).OrderBy(x => x.Command, StringComparer.OrdinalIgnoreCase))
+                CommandRow(s);
+            ImGui.TreePop();
+        }
+    }
+
+    private void CommandRow(CommandSuggestion s)
+    {
+        ImGui.TextColored(C.Theme.HeaderText, s.Command);
+        if (s.Aliases.Length > 0)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled(string.Join("  ", s.Aliases));
+        }
+        if (s.Hidden)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled("(hidden from help)");
+        }
+        if (!string.IsNullOrEmpty(s.Description))
+        {
+            ImGui.Indent(16);
+            ImGui.PushTextWrapPos(0);
+            ImGui.TextColored(C.Theme.MutedText, s.Description);
+            ImGui.PopTextWrapPos();
+            ImGui.Unindent(16);
+        }
+    }
+
+    // =====================================================================================
     // Appearance
     // =====================================================================================
 
@@ -589,6 +666,28 @@ public sealed class SettingsWindow : Window
         ImGui.SameLine();
         if (ImGui.Button("Default##size")) { C.TextSizePx = 0; C.Save(); }
         ImGui.TextDisabled("Applies to messages, the header and the message box.");
+
+        Section("Channel bar");
+        var rail = Math.Clamp(C.RailWidth, ChatWindow.RailMin, ChatWindow.RailMax);
+        ImGui.SetNextItemWidth(220);
+        if (ImGui.SliderFloat("##railwidth", ref rail, ChatWindow.RailMin, ChatWindow.RailMax, "%.0f px wide"))
+            C.RailWidth = MathF.Round(rail);
+        if (ImGui.IsItemDeactivatedAfterEdit())
+            C.Save();
+        ImGui.SameLine();
+        if (ImGui.Button("Narrow (icons)")) { C.RailWidth = ChatWindow.RailCompact; C.Save(); }
+        ImGui.SameLine();
+        if (ImGui.Button("Wide (names)")) { C.RailWidth = ChatWindow.RailWide; C.Save(); }
+        ImGui.TextDisabled("Or drag the bar's right edge (double-click it to switch). 110 px and wider shows names.");
+
+        var mode = (int)C.WhisperLabel;
+        ImGui.SetNextItemWidth(220);
+        if (ImGui.Combo("Whisper buttons show", ref mode, ["Initials (WK)", "First name", "Full name", "Nickname (or first name)"], 4))
+        {
+            C.WhisperLabel = (WhisperLabelMode)mode;
+            C.Save();
+        }
+        ImGui.TextDisabled("Set someone's nickname by right-clicking their whisper button → Nickname.");
 
         Section("Theme");
         ImGui.SetNextItemWidth(240);
@@ -665,7 +764,8 @@ public sealed class SettingsWindow : Window
     private void DrawPeople()
     {
         ImGui.TextWrapped("Give people you talk to a lot their own colour. It's used for their name in every " +
-                          "channel (Say, Party, FC…) and in tells with them, and optionally their messages and whisper button. " +
+                          "channel (Say, Party, FC…) and in tells, and optionally their message text and whisper button. " +
+                          "You can give yourself a colour too. " +
                           "Tip: right-click anyone's name in chat → Colour for…");
 
         Section("Add someone");
@@ -701,7 +801,7 @@ public sealed class SettingsWindow : Window
         ImGui.TableSetupColumn("Colour");
         ImGui.TableSetupColumn("Name", ImGuiTableColumnFlags.WidthStretch);
         ImGui.TableSetupColumn("World");
-        ImGui.TableSetupColumn("Tells");
+        ImGui.TableSetupColumn("Tell text");
         ImGui.TableSetupColumn("Messages");
         ImGui.TableSetupColumn("Whisper btn");
         ImGui.TableSetupColumn("");
@@ -731,8 +831,8 @@ public sealed class SettingsWindow : Window
             ImGui.TextDisabled(string.IsNullOrEmpty(p.World) ? "any" : p.World);
 
             ImGui.TableNextColumn();
-            var tl = p.ColorTells;
-            if (ImGui.Checkbox("##t", ref tl)) { p.ColorTells = tl; changed = true; }
+            var tl = p.ColorTellText;
+            if (ImGui.Checkbox("##t", ref tl)) { p.ColorTellText = tl; changed = true; }
 
             ImGui.TableNextColumn();
             var m = p.ColorMessages;

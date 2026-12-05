@@ -194,8 +194,11 @@ public class PlayerColor
     public Vector4 Color { get; set; } = new(1f, 0.8f, 0.3f, 1f);
     /// <summary>Also colour their message text, not just their name.</summary>
     public bool ColorMessages { get; set; }
-    /// <summary>Colour your tells with them (both directions) in this colour instead of the tell colour.</summary>
-    public bool ColorTells { get; set; } = true;
+    /// <summary>
+    /// Also colour the text of their tells. Off by default: in tells their name gets their colour
+    /// and the message text stays the theme's tell colour.
+    /// </summary>
+    public bool ColorTellText { get; set; }
     /// <summary>Use this colour for their whisper button too.</summary>
     public bool ColorWhisperButton { get; set; } = true;
 }

@@ -8,8 +8,18 @@ namespace XIVChatHub;
 
 public sealed unsafe class ChatWindow : Window
 {
-    private const float RailWidth = 72f;
-    private const float ButtonSize = 48f;
+    public const float RailMin = 56f;
+    public const float RailMax = 280f;
+    public const float RailCompact = 72f;
+    public const float RailWide = 180f;
+    /// <summary>At this width and above the bar shows named rows instead of icon buttons.</summary>
+    private const float WideThreshold = 110f;
+
+    private float RailWidth => Math.Clamp(Config.RailWidth, RailMin, RailMax);
+    private bool WideRail => RailWidth >= WideThreshold;
+    /// <summary>Icon button size in the narrow bar.</summary>
+    private float ButtonSize => Math.Clamp(RailWidth - 24f, 32f, 48f);
+    private const float RowHeight = 36f;
     private const float ShakeDurationMs = 700f;
     private const long ReShakeIntervalMs = 5000;
 
@@ -35,6 +45,7 @@ public sealed unsafe class ChatWindow : Window
     private List<CommandSuggestion> suggestions = [];
     private string suggestionQuery = "";
     private int suggestionIndex;
+    private int suggestionScroll;
     private bool suggestionsHovered;
     private string? dismissedQuery;
 
@@ -53,6 +64,29 @@ public sealed unsafe class ChatWindow : Window
         // Escape shouldn't close a chat window you're typing in.
         RespectCloseHotkey = false;
         inputCallback = OnInputCallback;
+
+        // Lock button in the title bar.
+        lockButton = new TitleBarButton
+        {
+            Icon = FontAwesomeIcon.LockOpen,
+            IconOffset = new Vector2(2, 1),
+            Click = _ => ToggleLock(),
+            ShowTooltip = () => ImGui.SetTooltip(Config.LockWindow
+                ? "Locked: click to allow moving and resizing"
+                : "Click to lock the window in place"),
+            Priority = 1,
+        };
+        TitleBarButtons.Add(lockButton);
+    }
+
+    private readonly TitleBarButton lockButton;
+
+    private const ImGuiWindowFlags BaseFlags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+
+    public void ToggleLock()
+    {
+        Config.LockWindow = !Config.LockWindow;
+        Config.Save();
     }
 
     /// <summary>Called when the game tried to open its own chat box: type here instead.</summary>
@@ -80,6 +114,10 @@ public sealed unsafe class ChatWindow : Window
 
         plugin.ChatFont.Ensure(Config.TextSizePx);
 
+        // Locked: no moving, no resizing.
+        Flags = Config.LockWindow ? BaseFlags | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize : BaseFlags;
+        lockButton.Icon = Config.LockWindow ? FontAwesomeIcon.Lock : FontAwesomeIcon.LockOpen;
+
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, T.MainBackground);
     }
@@ -103,10 +141,12 @@ public sealed unsafe class ChatWindow : Window
                 refocusInput = true;
             }
 
-            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(0, 8));
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(0, WideRail ? 4 : 8));
             DrawRail();
             ImGui.PopStyleVar();
 
+            ImGui.SameLine(0, 0);
+            DrawRailSplitter();
             ImGui.SameLine(0, 0);
             using (plugin.ChatFont.Push())
                 DrawMain();
@@ -133,7 +173,8 @@ public sealed unsafe class ChatWindow : Window
                 var selected = Store.Selected == view;
                 var unread = def.Id == ChannelId.General ? 0 : Store.Unread(def.Id);
                 var muted = Config.IsMuted(def.Id);
-                var r = RailButton($"ch{def.Id}", def.Short, muted ? $"{def.Name} (muted)" : def.Name,
+                var label = WideRail ? (def.Id == ChannelId.General ? "ALL" : def.Name) : def.Short;
+                var r = RailButton($"ch{def.Id}", label, muted ? $"{def.Name} (muted)" : def.Name,
                     T.ChannelColor(def.Id), selected, unread, false, 0, muted, Store.Mentions(def.Id));
 
                 if (r.Clicked)
@@ -192,7 +233,7 @@ public sealed unsafe class ChatWindow : Window
                 var pc = Config.FindPlayerColor(t.Name, t.World);
                 var accent = pc is { ColorWhisperButton: true } ? pc.Color : T.TellColor;
                 var dmMuted = Config.IsWhisperMuted(t.Key);
-                var r = RailButton($"dm{t.Key}", t.Initials, dmMuted ? $"{tooltip} (muted)" : tooltip, accent,
+                var r = RailButton($"dm{t.Key}", WhisperLabel(t), dmMuted ? $"{tooltip} (muted)" : tooltip, accent,
                     selected, t.Unread, alert, t.AlertTick, dmMuted);
 
                 if (r.Clicked)
@@ -216,6 +257,11 @@ public sealed unsafe class ChatWindow : Window
                         PlayerColorEditor(t.Name, t.World);
                         ImGui.EndMenu();
                     }
+                    if (ImGui.BeginMenu("Nickname"))
+                    {
+                        NicknameEditor(t);
+                        ImGui.EndMenu();
+                    }
                     if (ImGui.MenuItem("Close conversation"))
                         Store.CloseThread(t.Key);
                     ImGui.EndPopup();
@@ -224,14 +270,14 @@ public sealed unsafe class ChatWindow : Window
 
             RailSeparator();
 
-            if (RailIconButton("newdm", FontAwesomeIcon.Plus, "Start a whisper"))
+            if (RailIconButton("newdm", FontAwesomeIcon.Plus, "New whisper", "Start a whisper"))
             {
                 newWhisperTarget = string.Empty;
                 ImGui.OpenPopup("##newdm");
             }
             DrawNewWhisperPopup();
 
-            if (RailIconButton("settings", FontAwesomeIcon.Cog, "XIVChatHub settings"))
+            if (RailIconButton("settings", FontAwesomeIcon.Cog, "Settings", "XIVChatHub settings"))
                 plugin.SettingsWindow.Toggle();
         }
         ImGui.EndChild();
@@ -255,16 +301,22 @@ public sealed unsafe class ChatWindow : Window
 
     private readonly record struct RailResult(bool Clicked, bool RightClicked);
 
+    /// <summary>
+    /// One button on the channel bar. Narrow bar: a Discord-server-style icon (circle that turns
+    /// into a rounded square). Wide bar: a full-width row with the name, like Discord's channel list.
+    /// </summary>
     private RailResult RailButton(string id, string label, string tooltip, Vector4 accent,
                                   bool selected, int unread, bool alert, long alertTick, bool muted = false,
                                   int mentions = 0)
     {
         var dl = ImGui.GetWindowDrawList();
         var start = ImGui.GetCursorScreenPos();
-        var basePos = new Vector2(start.X + (RailWidth - ButtonSize) / 2f, start.Y);
+        var wide = WideRail;
+        var size = wide ? new Vector2(RailWidth - 20f, RowHeight) : new Vector2(ButtonSize);
+        var basePos = wide ? new Vector2(start.X + 10f, start.Y) : new Vector2(start.X + (RailWidth - size.X) / 2f, start.Y);
 
         ImGui.SetCursorScreenPos(basePos);
-        ImGui.InvisibleButton($"##{id}", new Vector2(ButtonSize, ButtonSize));
+        ImGui.InvisibleButton($"##{id}", size);
         var hovered = ImGui.IsItemHovered();
         var clicked = ImGui.IsItemClicked(ImGuiMouseButton.Left);
         var rightClicked = ImGui.IsItemClicked(ImGuiMouseButton.Right);
@@ -284,8 +336,8 @@ public sealed unsafe class ChatWindow : Window
         }
         var pos = basePos with { X = basePos.X + shake };
 
-        // Discord morph: circle when idle, rounded square when hovered/selected.
-        var rounding = selected || hovered ? 15f : ButtonSize / 2f;
+        // Narrow: circle when idle, rounded square when hovered/selected. Wide: rounded rows.
+        var rounding = wide ? 8f : selected || hovered ? 15f : size.X / 2f;
 
         Vector4 fill;
         Vector4 textCol;
@@ -294,7 +346,7 @@ public sealed unsafe class ChatWindow : Window
             var t = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 6f);
             fill = Vector4.Lerp(T.WhisperAlertA, T.WhisperAlertB, t);
             textCol = ReadableOn(fill);
-            rounding = 15f;
+            if (!wide) rounding = 15f;
         }
         else if (selected)
         {
@@ -312,78 +364,125 @@ public sealed unsafe class ChatWindow : Window
             textCol = muted ? accent with { W = accent.W * 0.35f } : accent;
         }
 
-        dl.AddRectFilled(pos, pos + new Vector2(ButtonSize), U32(fill), rounding);
+        dl.AddRectFilled(pos, pos + size, U32(fill), rounding);
 
-        var ts = ImGui.CalcTextSize(label);
-        dl.AddText(pos + (new Vector2(ButtonSize) - ts) / 2f, U32(textCol), label);
-
-        // Muted: a small diagonal slash in the corner, like a muted bell.
-        if (muted && !selected)
-        {
-            var c = pos + new Vector2(ButtonSize - 9f, 9f);
-            dl.AddCircleFilled(c, 7f, U32(T.RailBackground with { W = 1f }));
-            dl.AddCircle(c, 5f, U32(T.MutedText), 0, 1.5f);
-            dl.AddLine(c + new Vector2(-4, 4), c + new Vector2(4, -4), U32(T.MutedText), 1.5f);
-        }
-
-        // Pill on the far left edge: tall when selected, medium on hover, a dot when unread.
-        var pillH = selected ? 40f : hovered ? 20f : unread > 0 || mentions > 0 ? 8f : 0f;
-        if (pillH > 0)
-        {
-            var cy = basePos.Y + ButtonSize / 2f;
-            dl.AddRectFilled(new Vector2(start.X, cy - pillH / 2f), new Vector2(start.X + 4f, cy + pillH / 2f),
-                U32(T.SelectionPill), 2f, ImDrawFlags.RoundCornersRight);
-        }
-
-        // Unread badge, bottom right, cut out of the rail colour like Discord's.
-        // Alert matches show as "@N" and appear even on muted channels.
+        // Badge text (unread count, or "@N" for alert matches — shown even when muted).
+        string? badge = null;
         if (unread > 0 || mentions > 0)
         {
             var count = mentions > 0 ? mentions : unread;
-            var text = (mentions > 0 ? "@" : "") + (count > 99 ? "99+" : count.ToString());
-            var tsz = ImGui.CalcTextSize(text);
-            var w = MathF.Max(18f, tsz.X + 10f);
-            var br = pos + new Vector2(ButtonSize + 2f, ButtonSize + 2f);
-            var tl = br - new Vector2(w, 18f);
-            dl.AddRectFilled(tl - new Vector2(3), br + new Vector2(3), U32(T.RailBackground with { W = 1f }), 12f);
-            dl.AddRectFilled(tl, br, U32(T.UnreadBadge), 9f);
-            dl.AddText(tl + new Vector2((w - tsz.X) / 2f, (18f - tsz.Y) / 2f), U32(T.UnreadBadgeText), text);
+            badge = (mentions > 0 ? "@" : "") + (count > 99 ? "99+" : count.ToString());
+        }
+        var badgeW = badge == null ? 0f : MathF.Max(18f, ImGui.CalcTextSize(badge).X + 10f);
+
+        if (wide)
+        {
+            // Name on the left; badge and mute mark on the right.
+            var right = pos.X + size.X - 8f;
+            if (badge != null)
+            {
+                var btl = new Vector2(right - badgeW, pos.Y + (size.Y - 18f) / 2f);
+                dl.AddRectFilled(btl, btl + new Vector2(badgeW, 18f), U32(T.UnreadBadge), 9f);
+                var tsz = ImGui.CalcTextSize(badge);
+                dl.AddText(btl + new Vector2((badgeW - tsz.X) / 2f, (18f - tsz.Y) / 2f), U32(T.UnreadBadgeText), badge);
+                right -= badgeW + 6f;
+            }
+            if (muted && !selected)
+            {
+                var c = new Vector2(right - 6f, pos.Y + size.Y / 2f);
+                dl.AddCircle(c, 5f, U32(T.MutedText), 0, 1.5f);
+                dl.AddLine(c + new Vector2(-4, 4), c + new Vector2(4, -4), U32(T.MutedText), 1.5f);
+                right -= 16f;
+            }
+            var textX = pos.X + 12f;
+            var fitted = Fit(label, right - textX - 4f);
+            dl.AddText(new Vector2(textX, pos.Y + (size.Y - ImGui.GetTextLineHeight()) / 2f), U32(textCol), fitted);
+        }
+        else
+        {
+            var fitted = Fit(label, size.X - 6f);
+            var ts = ImGui.CalcTextSize(fitted);
+            dl.AddText(pos + (size - ts) / 2f, U32(textCol), fitted);
+
+            // Muted: a small slashed circle in the corner, like a muted bell.
+            if (muted && !selected)
+            {
+                var c = pos + new Vector2(size.X - 9f, 9f);
+                dl.AddCircleFilled(c, 7f, U32(T.RailBackground with { W = 1f }));
+                dl.AddCircle(c, 5f, U32(T.MutedText), 0, 1.5f);
+                dl.AddLine(c + new Vector2(-4, 4), c + new Vector2(4, -4), U32(T.MutedText), 1.5f);
+            }
+
+            // Badge bottom right, cut out of the bar colour like Discord's.
+            if (badge != null)
+            {
+                var tsz = ImGui.CalcTextSize(badge);
+                var br = pos + size + new Vector2(2f, 2f);
+                var tl = br - new Vector2(badgeW, 18f);
+                dl.AddRectFilled(tl - new Vector2(3), br + new Vector2(3), U32(T.RailBackground with { W = 1f }), 12f);
+                dl.AddRectFilled(tl, br, U32(T.UnreadBadge), 9f);
+                dl.AddText(tl + new Vector2((badgeW - tsz.X) / 2f, (18f - tsz.Y) / 2f), U32(T.UnreadBadgeText), badge);
+            }
+        }
+
+        // Pill on the far left edge: tall when selected, medium on hover, a dot when unread.
+        var full = size.Y - 8f;
+        var pillH = selected ? full : hovered ? full / 2f : unread > 0 || mentions > 0 ? 8f : 0f;
+        if (pillH > 0)
+        {
+            var cy = basePos.Y + size.Y / 2f;
+            dl.AddRectFilled(new Vector2(start.X, cy - pillH / 2f), new Vector2(start.X + 4f, cy + pillH / 2f),
+                U32(T.SelectionPill), 2f, ImDrawFlags.RoundCornersRight);
         }
 
         if (hovered)
             ImGui.SetTooltip(tooltip);
 
-        // Return the cursor to the rail's left edge for the next item.
-        ImGui.SetCursorScreenPos(new Vector2(start.X, basePos.Y + ButtonSize + ImGui.GetStyle().ItemSpacing.Y));
+        // Return the cursor to the bar's left edge for the next item.
+        ImGui.SetCursorScreenPos(new Vector2(start.X, basePos.Y + size.Y + ImGui.GetStyle().ItemSpacing.Y));
         ImGui.Dummy(Vector2.Zero);
 
         return new RailResult(clicked, rightClicked);
     }
 
-    private bool RailIconButton(string id, FontAwesomeIcon icon, string tooltip)
+    private bool RailIconButton(string id, FontAwesomeIcon icon, string label, string tooltip)
     {
         var dl = ImGui.GetWindowDrawList();
         var start = ImGui.GetCursorScreenPos();
-        var pos = new Vector2(start.X + (RailWidth - ButtonSize) / 2f, start.Y);
+        var wide = WideRail;
+        var size = wide ? new Vector2(RailWidth - 20f, RowHeight) : new Vector2(ButtonSize);
+        var pos = wide ? new Vector2(start.X + 10f, start.Y) : new Vector2(start.X + (RailWidth - size.X) / 2f, start.Y);
 
         ImGui.SetCursorScreenPos(pos);
-        var clicked = ImGui.InvisibleButton($"##{id}", new Vector2(ButtonSize, ButtonSize));
+        var clicked = ImGui.InvisibleButton($"##{id}", size);
         var hovered = ImGui.IsItemHovered();
 
-        dl.AddRectFilled(pos, pos + new Vector2(ButtonSize), U32(hovered ? T.ActionButton : T.ButtonIdle),
-            hovered ? 15f : ButtonSize / 2f);
+        dl.AddRectFilled(pos, pos + size, U32(hovered ? T.ActionButton : T.ButtonIdle),
+            wide ? 8f : hovered ? 15f : size.X / 2f);
+        var col = U32(hovered ? ReadableOn(T.ActionButton) : T.ActionButton);
 
+        string s;
+        Vector2 iconSize;
         using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
         {
-            var s = icon.ToIconString();
-            var ts = ImGui.CalcTextSize(s);
-            dl.AddText(pos + (new Vector2(ButtonSize) - ts) / 2f, U32(hovered ? ReadableOn(T.ActionButton) : T.ActionButton), s);
+            s = icon.ToIconString();
+            iconSize = ImGui.CalcTextSize(s);
+            var iconPos = wide
+                ? new Vector2(pos.X + 12f, pos.Y + (size.Y - iconSize.Y) / 2f)
+                : pos + (size - iconSize) / 2f;
+            dl.AddText(iconPos, col, s);
+        }
+        if (wide)
+        {
+            var textX = pos.X + 12f + iconSize.X + 10f;
+            dl.AddText(new Vector2(textX, pos.Y + (size.Y - ImGui.GetTextLineHeight()) / 2f), col,
+                Fit(label, pos.X + size.X - textX - 6f));
         }
 
-        if (hovered)
+        if (hovered && !wide)
             ImGui.SetTooltip(tooltip);
 
-        ImGui.SetCursorScreenPos(new Vector2(start.X, pos.Y + ButtonSize + ImGui.GetStyle().ItemSpacing.Y));
+        ImGui.SetCursorScreenPos(new Vector2(start.X, pos.Y + size.Y + ImGui.GetStyle().ItemSpacing.Y));
         ImGui.Dummy(Vector2.Zero);
         return clicked;
     }
@@ -392,9 +491,96 @@ public sealed unsafe class ChatWindow : Window
     {
         var dl = ImGui.GetWindowDrawList();
         var p = ImGui.GetCursorScreenPos();
+        var half = WideRail ? (RailWidth - 24f) / 2f : 16f;
         var cx = p.X + RailWidth / 2f;
-        dl.AddRectFilled(new Vector2(cx - 16, p.Y), new Vector2(cx + 16, p.Y + 2), U32(T.Divider), 1f);
-        ImGui.Dummy(new Vector2(RailWidth, 2));
+        dl.AddRectFilled(new Vector2(cx - half, p.Y + 2), new Vector2(cx + half, p.Y + 4), U32(T.Divider), 1f);
+        ImGui.Dummy(new Vector2(RailWidth, 6));
+    }
+
+    /// <summary>Drag handle between the channel bar and the chat. Double-click flips narrow/wide.</summary>
+    private void DrawRailSplitter()
+    {
+        var height = ImGui.GetContentRegionAvail().Y;
+        var p = ImGui.GetCursorScreenPos();
+        ImGui.InvisibleButton("##railsplit", new Vector2(5, MathF.Max(1, height)));
+        var hovered = ImGui.IsItemHovered();
+        var active = ImGui.IsItemActive();
+
+        if (Config.LockWindow)
+        {
+            if (hovered) ImGui.SetTooltip("Window is locked. Unlock it to resize the channel bar.");
+            return;
+        }
+
+        if (hovered || active)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeEw);
+            ImGui.GetWindowDrawList().AddRectFilled(p + new Vector2(1, 0), p + new Vector2(4, height),
+                U32(T.SelectionPill with { W = active ? 0.6f : 0.3f }));
+            if (hovered && !active)
+                ImGui.SetTooltip("Drag to resize the channel bar · double-click to switch narrow/wide");
+        }
+
+        if (active && ImGui.GetIO().MouseDelta.X != 0)
+            Config.RailWidth = Math.Clamp(RailWidth + ImGui.GetIO().MouseDelta.X, RailMin, RailMax);
+        if (ImGui.IsItemDeactivated())
+            Config.Save();
+        if (hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+        {
+            Config.RailWidth = WideRail ? RailCompact : RailWide;
+            Config.Save();
+        }
+    }
+
+    /// <summary>What a whisper button says, per the "whisper buttons show" setting.</summary>
+    private string WhisperLabel(WhisperThread t)
+    {
+        var first = t.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? t.Name;
+        return Config.WhisperLabel switch
+        {
+            WhisperLabelMode.FirstName => first,
+            WhisperLabelMode.FullName => t.Name,
+            WhisperLabelMode.Nickname => Config.NicknameFor(t.Key) ?? first,
+            _ => t.Initials,
+        };
+    }
+
+    private void NicknameEditor(WhisperThread t)
+    {
+        var key = t.Key.ToLowerInvariant();
+        var nick = Config.WhisperNicknames.GetValueOrDefault(key, "");
+        ImGui.SetNextItemWidth(180);
+        if (ImGui.InputTextWithHint("##nick", t.Name.Split(' ')[0], ref nick, 32))
+        {
+            if (string.IsNullOrWhiteSpace(nick)) Config.WhisperNicknames.Remove(key);
+            else Config.WhisperNicknames[key] = nick.Trim();
+        }
+        if (ImGui.IsItemDeactivatedAfterEdit())
+            Config.Save();
+
+        if (Config.WhisperLabel != WhisperLabelMode.Nickname)
+        {
+            ImGui.TextDisabled("Whisper buttons aren't set to show nicknames.");
+            if (ImGui.Button("Show nicknames on whisper buttons"))
+            {
+                Config.WhisperLabel = WhisperLabelMode.Nickname;
+                Config.Save();
+            }
+        }
+    }
+
+    /// <summary>Shortens text with "…" so it fits in <paramref name="maxWidth"/>.</summary>
+    private static string Fit(string text, float maxWidth)
+    {
+        if (maxWidth <= 0 || ImGui.CalcTextSize(text).X <= maxWidth)
+            return text;
+        for (var n = text.Length - 1; n > 0; n--)
+        {
+            var candidate = text[..n].TrimEnd() + "…";
+            if (ImGui.CalcTextSize(candidate).X <= maxWidth)
+                return candidate;
+        }
+        return text[..1];
     }
 
     private void DrawNewWhisperPopup()
@@ -576,8 +762,9 @@ public sealed unsafe class ChatWindow : Window
 
     private Vector4 MessageTextColor(ChatEntry e, PlayerColor? pc)
     {
+        // Tells stay the tell colour; a person's colour only tints their own tells' text if asked.
         if (Channels.IsTell(e.Type))
-            return pc is { ColorTells: true } ? pc.Color : T.TellColor;
+            return !e.Outgoing && pc is { ColorTellText: true } ? pc.Color : T.TellColor;
         if (pc is { ColorMessages: true }) return pc.Color;
         return T.ColorMessageTextByChannel ? T.ColorFor(e.Type) : T.Text;
     }
@@ -585,10 +772,6 @@ public sealed unsafe class ChatWindow : Window
     private void DrawGroupHeader(ChatEntry e, PlayerColor? pc, bool showChannelTag)
     {
         var channelColor = T.ColorFor(e.Type);
-        var isTell = Channels.IsTell(e.Type);
-        // In tells, the person's colour replaces the tell colour throughout (if they want that).
-        if (isTell && pc is { ColorTells: true })
-            channelColor = pc.Color;
 
         if (showChannelTag)
         {
@@ -615,14 +798,18 @@ public sealed unsafe class ChatWindow : Window
 
         if (e.Outgoing)
         {
-            ImGui.TextColored(isTell ? T.TellColor : channelColor, $"{e.Sender}  >>");
+            // "You >> Them": your name in your colour, theirs in theirs, the arrow in the tell colour.
+            var mine = Config.FindPlayerColor(e.Sender, e.SenderWorld);
+            ImGui.TextColored(mine?.Color ?? channelColor, e.Sender);
+            ImGui.SameLine(0, 6);
+            ImGui.TextColored(channelColor, ">>");
             ImGui.SameLine(0, 6);
             ImGui.TextColored(pc?.Color ?? channelColor, e.Target);
         }
         else
         {
             ImGui.TextColored(pc?.Color ?? channelColor, e.Sender);
-            if (ImGui.IsItemClicked(ImGuiMouseButton.Left) && !string.IsNullOrEmpty(e.SenderWorld))
+            if (ImGui.IsItemClicked(ImGuiMouseButton.Left) && !suggestionsHovered && !string.IsNullOrEmpty(e.SenderWorld))
                 OpenWhisper($"{e.Sender}@{e.SenderWorld}");
             if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(e.SenderWorld))
                 ImGui.SetTooltip($"{e.Sender} · {e.SenderWorld}\nClick to whisper · right-click for options");
@@ -859,8 +1046,8 @@ public sealed unsafe class ChatWindow : Window
 
         var msgs = pc.ColorMessages;
         if (ImGui.Checkbox("Colour their messages too", ref msgs)) { pc.ColorMessages = msgs; Config.Save(); }
-        var tells = pc.ColorTells;
-        if (ImGui.Checkbox("Colour our tells", ref tells)) { pc.ColorTells = tells; Config.Save(); }
+        var tells = pc.ColorTellText;
+        if (ImGui.Checkbox("Colour the text of their tells too", ref tells)) { pc.ColorTellText = tells; Config.Save(); }
         var btn = pc.ColorWhisperButton;
         if (ImGui.Checkbox("Colour their whisper button", ref btn)) { pc.ColorWhisperButton = btn; Config.Save(); }
         var anyWorld = string.IsNullOrEmpty(pc.World);
@@ -962,7 +1149,9 @@ public sealed unsafe class ChatWindow : Window
 
     // ------------------------------------------------------------------ slash-command autocomplete
 
-    /// <summary>Works out which commands to suggest for what's typed ("/pe" → /penumbra…).</summary>
+    private const int VisibleSuggestions = 8;
+
+    /// <summary>Works out which commands to suggest for what's typed ("/" → everything, "/pe" → /penumbra…).</summary>
     private void UpdateSuggestions()
     {
         var q = input;
@@ -978,8 +1167,21 @@ public sealed unsafe class ChatWindow : Window
         if (q == suggestionQuery)
             return;
         suggestionQuery = q;
-        suggestions = plugin.Commands.Find(q, 8);
+        suggestions = plugin.Commands.Find(q);
         suggestionIndex = 0;
+        suggestionScroll = 0;
+    }
+
+    private void MoveSuggestion(int delta)
+    {
+        if (suggestions.Count == 0)
+            return;
+        suggestionIndex = ((suggestionIndex + delta) % suggestions.Count + suggestions.Count) % suggestions.Count;
+        // Keep the highlighted one in view.
+        if (suggestionIndex < suggestionScroll)
+            suggestionScroll = suggestionIndex;
+        else if (suggestionIndex >= suggestionScroll + VisibleSuggestions)
+            suggestionScroll = suggestionIndex - VisibleSuggestions + 1;
     }
 
     private void AcceptSuggestion(CommandSuggestion s)
@@ -991,7 +1193,7 @@ public sealed unsafe class ChatWindow : Window
         refocusInput = true;
     }
 
-    /// <summary>Handles Tab (accept), Up/Down (choose) and putting the cursor at the end after we change the text.</summary>
+    /// <summary>Tab / Shift+Tab and Up/Down move through suggestions; also puts the cursor at the end after we change the text.</summary>
     private int OnInputCallback(ImGuiInputTextCallbackDataPtr data)
     {
         switch (data.EventFlag)
@@ -1006,25 +1208,23 @@ public sealed unsafe class ChatWindow : Window
                 break;
 
             case ImGuiInputTextFlags.CallbackCompletion when suggestions.Count > 0:
-            {
-                var text = suggestions[suggestionIndex].Command + " ";
-                data.DeleteChars(0, data.BufTextLen);
-                data.InsertChars(0, text);
-                suggestions = [];
+                MoveSuggestion(ImGui.GetIO().KeyShift ? -1 : 1);
                 break;
-            }
 
             case ImGuiInputTextFlags.CallbackHistory when suggestions.Count > 0:
                 if (data.EventKey == ImGuiKey.UpArrow)
-                    suggestionIndex = (suggestionIndex - 1 + suggestions.Count) % suggestions.Count;
+                    MoveSuggestion(-1);
                 else if (data.EventKey == ImGuiKey.DownArrow)
-                    suggestionIndex = (suggestionIndex + 1) % suggestions.Count;
+                    MoveSuggestion(1);
                 break;
         }
         return 0;
     }
 
-    /// <summary>The suggestion list, floating just above the message box (like Discord's).</summary>
+    /// <summary>
+    /// The suggestion list, floating just above the message box (like Discord's). Drawn on the
+    /// foreground layer so nothing can cover or clip it; mouse handling is done by hand.
+    /// </summary>
     private void DrawSuggestions(bool inputActive, Vector2 inputMin, Vector2 inputMax)
     {
         if (suggestions.Count == 0 || !(inputActive || suggestionsHovered))
@@ -1037,68 +1237,99 @@ public sealed unsafe class ChatWindow : Window
         {
             dismissedQuery = input;
             suggestions = [];
+            suggestionsHovered = false;
             return;
         }
 
         var lineH = ImGui.GetTextLineHeight();
         var rowH = lineH * 2 + 6;
-        var headerH = lineH + 8;
-        var height = headerH + suggestions.Count * rowH + 10;
+        var headerH = lineH + 10;
+        var shown = Math.Min(VisibleSuggestions, suggestions.Count);
         var width = inputMax.X - inputMin.X;
+        var height = headerH + shown * rowH + 8;
 
-        ImGui.SetCursorScreenPos(new Vector2(inputMin.X, inputMin.Y - height - 6));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, T.HeaderBackground with { W = 1f });
-        ImGui.PushStyleColor(ImGuiCol.Border, T.Divider);
-        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 8f);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(8, 6));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(4, 0));
+        var top = inputMin.Y - height - 6;
+        if (top < ImGui.GetMainViewport().Pos.Y)
+            top = inputMax.Y + 6; // no room above (window at the top of the screen): show below
+        var tl = new Vector2(inputMin.X, top);
+        var br = tl + new Vector2(width, height);
 
-        if (ImGui.BeginChild("##cmdsuggest", new Vector2(width, height), true,
-                ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysUseWindowPadding))
+        var dl = ImGui.GetForegroundDrawList();
+        dl.AddRectFilled(tl, br, U32(T.HeaderBackground with { W = 0.98f }), 8f);
+        dl.AddRect(tl, br, U32(T.Divider), 8f, ImDrawFlags.None, 1f);
+
+        var header = suggestions.Count > shown
+            ? $"COMMANDS MATCHING {input.ToUpperInvariant()}  ({suggestionIndex + 1}/{suggestions.Count})"
+            : $"COMMANDS MATCHING {input.ToUpperInvariant()}";
+        dl.AddText(tl + new Vector2(10, 5), U32(T.MutedText), header);
+        const string keys = "Tab: next · Shift+Tab: back · Enter: use · Esc: hide";
+        var keysW = ImGui.CalcTextSize(keys).X;
+        if (keysW + ImGui.CalcTextSize(header).X + 40 < width)
+            dl.AddText(new Vector2(br.X - keysW - 10, tl.Y + 5), U32(T.MutedText with { W = T.MutedText.W * 0.7f }), keys);
+
+        // Mouse: hover highlights, wheel scrolls, click uses.
+        var mouse = ImGui.GetMousePos();
+        suggestionsHovered = mouse.X >= tl.X && mouse.X <= br.X && mouse.Y >= tl.Y && mouse.Y <= br.Y;
+        if (suggestionsHovered)
         {
-            ImGui.TextColored(T.MutedText, $"COMMANDS MATCHING {input.ToUpperInvariant()}   ·   Tab/Enter to use, Up/Down to choose, Esc to hide");
-            ImGui.Dummy(new Vector2(0, 4));
-
-            var dl = ImGui.GetWindowDrawList();
-            for (var i = 0; i < suggestions.Count; i++)
-            {
-                var s = suggestions[i];
-                var pos = ImGui.GetCursorScreenPos();
-                ImGui.PushID(i);
-                if (ImGui.Selectable("##s", i == suggestionIndex, ImGuiSelectableFlags.None, new Vector2(0, rowH)))
-                    AcceptSuggestion(s);
-                if (ImGui.IsItemHovered())
-                    suggestionIndex = i;
-                ImGui.PopID();
-
-                // Line 1: command, its aliases, and which plugin it's from.
-                var x = pos.X + 6;
-                var y = pos.Y + 3;
-                dl.AddText(new Vector2(x, y), U32(T.HeaderText), s.Command);
-                x += ImGui.CalcTextSize(s.Command).X + 10;
-                if (s.Aliases.Length > 0)
-                {
-                    var aliases = string.Join("  ", s.Aliases);
-                    dl.AddText(new Vector2(x, y), U32(T.MutedText), aliases);
-                    x += ImGui.CalcTextSize(aliases).X + 10;
-                }
-                var source = s.Source ?? "Game";
-                var sourceSize = ImGui.CalcTextSize(source);
-                var sx = MathF.Max(x, pos.X + width - 24 - sourceSize.X);
-                dl.AddText(new Vector2(sx, y), U32(s.Source == null ? T.MutedText : T.ActionButton), source);
-
-                // Line 2: what it does.
-                var desc = string.IsNullOrEmpty(s.Description) ? "(no description)" : s.Description;
-                dl.PushClipRect(pos, pos + new Vector2(width - 20, rowH), true);
-                dl.AddText(new Vector2(pos.X + 6, y + lineH + 1), U32(T.MutedText), desc);
-                dl.PopClipRect();
-            }
+            var wheel = ImGui.GetIO().MouseWheel;
+            if (wheel != 0)
+                suggestionScroll = Math.Clamp(suggestionScroll - (int)MathF.Sign(wheel), 0, Math.Max(0, suggestions.Count - shown));
         }
-        suggestionsHovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
-        ImGui.EndChild();
 
-        ImGui.PopStyleVar(3);
-        ImGui.PopStyleColor(2);
+        CommandSuggestion? clicked = null;
+        for (var row = 0; row < shown; row++)
+        {
+            var i = suggestionScroll + row;
+            if (i >= suggestions.Count) break;
+            var s = suggestions[i];
+
+            var rtl = new Vector2(tl.X + 4, tl.Y + headerH + row * rowH);
+            var rbr = new Vector2(br.X - 4, rtl.Y + rowH);
+            var rowHovered = mouse.X >= rtl.X && mouse.X <= rbr.X && mouse.Y >= rtl.Y && mouse.Y < rbr.Y;
+            if (rowHovered && ImGui.GetIO().MouseDelta != Vector2.Zero)
+                suggestionIndex = i;
+            if (rowHovered && ImGui.IsMouseReleased(ImGuiMouseButton.Left))
+                clicked = s;
+
+            if (i == suggestionIndex)
+                dl.AddRectFilled(rtl, rbr, U32(T.ButtonIdle with { W = 1f }), 5f);
+
+            // Line 1: command, its short forms, and where it comes from.
+            var x = rtl.X + 8;
+            var y = rtl.Y + 3;
+            dl.AddText(new Vector2(x, y), U32(T.HeaderText), s.Command);
+            x += ImGui.CalcTextSize(s.Command).X + 10;
+            if (s.Aliases.Length > 0)
+            {
+                var aliases = string.Join("  ", s.Aliases);
+                dl.AddText(new Vector2(x, y), U32(T.MutedText), aliases);
+                x += ImGui.CalcTextSize(aliases).X + 10;
+            }
+            var source = s.Source ?? "Game";
+            var sourceW = ImGui.CalcTextSize(source).X;
+            dl.AddText(new Vector2(MathF.Max(x, rbr.X - sourceW - 8), y),
+                U32(s.Source == null ? T.MutedText : T.ActionButton), source);
+
+            // Line 2: what it does.
+            var desc = string.IsNullOrEmpty(s.Description) ? "(no description)" : s.Description;
+            dl.PushClipRect(rtl, rbr, true);
+            dl.AddText(new Vector2(rtl.X + 8, y + lineH + 1), U32(T.MutedText), desc);
+            dl.PopClipRect();
+        }
+
+        // Scroll bar hint when there are more than fit.
+        if (suggestions.Count > shown)
+        {
+            var trackTop = tl.Y + headerH;
+            var trackH = shown * rowH;
+            var thumbH = MathF.Max(12, trackH * shown / suggestions.Count);
+            var thumbY = trackTop + (trackH - thumbH) * suggestionScroll / Math.Max(1, suggestions.Count - shown);
+            dl.AddRectFilled(new Vector2(br.X - 4, thumbY), new Vector2(br.X - 2, thumbY + thumbH), U32(T.MutedText), 1f);
+        }
+
+        if (clicked != null)
+            AcceptSuggestion(clicked);
     }
 
     /// <summary>
@@ -1194,10 +1425,7 @@ public sealed unsafe class ChatWindow : Window
         }
 
         if (thread != null)
-        {
-            var pc = Config.FindPlayerColor(thread.Name, thread.World);
-            return pc is { ColorTells: true } ? pc.Color : T.TellColor;
-        }
+            return T.TellColor;
 
         if (def == null || def.Id == ChannelId.System)
             return T.InputText;

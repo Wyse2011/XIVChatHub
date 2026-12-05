@@ -43,9 +43,10 @@ XIVChatHub is a chat window laid out like Discord:
   the message box, rail buttons, badges, the whisper alert pulse, and each channel's colour. Lower
   the alpha for a see-through window. Presets: Discord Dark, Discord Light, Midnight, and Eorzea
   (see-through, closer to the game's style). You can also right-click any channel → Colour.
-- **People colours:** give friends their own colour. It shows on their name in *every* channel
-  (Say, Party, FC…) and in tells both ways (their name, `You >> Them`, the `[Tell]` tag and the
-  tell text), and optionally on their message text and whisper button. Right-click
+- **People colours:** give friends (or yourself) their own colour. It shows on their name in
+  *every* channel (Say, Party, FC…) and in tells (`You >> Them` uses your colour and theirs).
+  Tell text stays your tell colour unless you tick "Colour the text of their tells too". Their
+  message text in other channels and their whisper button can use it too. Right-click
   a name → **Colour for…**, or manage the list in Settings → People.
 - **Typing colour follows the channel** (on by default; Settings → Appearance): what you type is
   white in Say, blue in Party, and so on, using your theme's channel colours. In a whisper it's the
@@ -72,14 +73,17 @@ XIVChatHub is a chat window laid out like Discord:
     notification.
   - The channel button shows an **@ badge**, even when the channel is muted.
   - A **Try it** box shows which alert a test message would trigger.
-- **Enter types in XIVChatHub.** With the game's chat hidden, pressing Enter (or `/`, or your
-  reply key) opens XIVChatHub if it's closed and puts your cursor in its message box. Anything
-  already typed, like a `/`, carries over.
-- **Command autocomplete:** start typing `/` and a list pops up above the message box with
-  matching commands. It includes the game's own (with their short forms and descriptions from the
-  game data) and every command from your loaded plugins (with the plugin's name and help text),
-  so `/pe` suggests `/penumbra` from Penumbra. Use **Up/Down** to choose, **Tab** or **Enter** to
-  fill it in, a mouse click works too, and **Esc** hides the list.
+- **Enter and `/` type in XIVChatHub.** Whenever XIVChatHub is open (or the game's chat is
+  hidden), pressing Enter, `/` or your reply key puts your cursor in XIVChatHub's message box
+  instead of the game's. It opens the window if it's closed, and anything already typed (like
+  the `/`) carries over.
+- **Command autocomplete:** type `/` and a list pops up above the message box. It includes every
+  command registered by every installed plugin (with the plugin's real name, read from Dalamud,
+  and its help text) plus the game's own commands (with short forms and descriptions). `/` alone
+  lists everything; `/pe` narrows it to `/penumbra` from Penumbra. **Tab / Shift+Tab** (or
+  **Up/Down**) move through the list, **Enter** or a click uses the highlighted one, the mouse
+  wheel scrolls, and **Esc** hides it. Settings → **Commands** lists them all, grouped by plugin,
+  with a filter. `/xivchathub commands` shows how many were found.
 - **Mute notifications** for any channel or person: right-click → **Mute notifications**, or use
   Settings → General → Notifications. Muted channels don't show unread badges. Muted people don't
   badge, shake, play a sound, or pop the window open. Muted buttons are dimmed and marked.
@@ -91,11 +95,19 @@ XIVChatHub is a chat window laid out like Discord:
   hidden by default. **Hide lines that contain…** handles one-off messages inside a broad type
   (e.g. "You change to" for job changes, which the game sends as ordinary System messages).
   You can also right-click any line in ALL → **Hide this type from ALL**.
+- **Resizable channel bar:** drag its right edge, or use Settings → Appearance → Channel bar
+  (double-click the edge to flip between narrow and wide). Narrow shows the Discord-server-style
+  icons; at 110 px and wider it shows named rows: ALL, Say, Party, Free Company, Linkshell 1…
+  **Whisper buttons** can show initials, first name, full name, or a **nickname** you set
+  (right-click a whisper button → Nickname). Names that don't fit are shortened with "…".
+- **Lock the window** so it can't be moved or resized: click the lock icon in the title bar,
+  use Settings → General, or type `/xivchathub lock` (and `/xivchathub unlock`).
 - You can optionally hide the game's own chat log while XIVChatHub is open (Settings).
 
 Commands: `/xivchathub` toggles the window, `/xivchathub config` opens settings and
-`/xivchathub tell First Last@World` opens a whisper tab and `/xivchathub reload` re-reads the game's
-chat history. `/chathub` works as a short alias.
+`/xivchathub tell First Last@World` opens a whisper tab, `/xivchathub reload` re-reads the game's
+chat history, `/xivchathub commands` lists the slash commands found for autocomplete, and `/xivchathub lock` /
+`unlock` locks the window in place. `/chathub` works as a short alias.
 
 ## Building
 
@@ -152,9 +164,9 @@ If you also have the dev-plugin version loaded, disable it, because both use the
   change this in settings.
 - Messages are shown as plain text. Item links, map flags and party-finder links appear as their
   text but you can't click them yet.
-- Dalamud doesn't say which plugin owns a command, so the plugin name in autocomplete is matched
-  from the command and plugin names (e.g. `/glam` → Glamourer). Commands it can't match just show
-  their help text.
+- The plugin that owns each command comes from Dalamud's internal command list (the same one its
+  plugin installer uses). If a future Dalamud changes that, XIVChatHub falls back to matching
+  command and plugin names.
 - Sending goes through the game's own chat-box handler (`UIModule.ProcessChatBoxEntry`), so it
   works the same way as typing into the vanilla box: same channels, same commands, same limits.
 

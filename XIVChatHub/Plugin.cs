@@ -66,7 +66,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         CommandManager.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history.",
+            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history. \"/xivchathub lock\" / \"unlock\" locks the window in place.",
         });
         CommandManager.AddHandler(ShortCommand, new CommandInfo(OnCommand)
         {
@@ -115,6 +115,24 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (a.Equals("config", StringComparison.OrdinalIgnoreCase) || a.Equals("settings", StringComparison.OrdinalIgnoreCase))
         {
             SettingsWindow.Toggle();
+            return;
+        }
+
+        if (a.Equals("lock", StringComparison.OrdinalIgnoreCase) || a.Equals("unlock", StringComparison.OrdinalIgnoreCase))
+        {
+            var want = a.Equals("lock", StringComparison.OrdinalIgnoreCase);
+            if (Config.LockWindow != want)
+                ChatWindow.ToggleLock();
+            ChatGui.Print($"[XIVChatHub] Chat window {(want ? "locked" : "unlocked")}.");
+            return;
+        }
+
+        if (a.Equals("commands", StringComparison.OrdinalIgnoreCase))
+        {
+            Commands.Rebuild();
+            ChatGui.Print($"[XIVChatHub] Found {Commands.PluginCount} plugin commands and {Commands.GameCount} game commands." +
+                          (Commands.LastError != null ? $" Problem: {Commands.LastError}" : ""));
+            SettingsWindow.OpenTab(SettingsWindow.Tab.Commands);
             return;
         }
 
@@ -185,7 +203,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Time = time,
             Type = type,
             Sender = outgoing ? (PlayerState.CharacterName ?? "You") : senderName,
-            SenderWorld = outgoing ? "" : senderWorld,
+            // Your own lines carry your home world, so a colour you gave yourself (Name@World) matches.
+            SenderWorld = outgoing || (sentByMe && string.IsNullOrEmpty(senderWorld)) ? MyHomeWorld() : senderWorld,
             Target = outgoing ? senderName : "",
             TargetWorld = outgoing ? senderWorld : "",
             Text = messageSe.TextValue,
@@ -338,6 +357,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Framework.RunOnFrameworkThread(() => UIGlobals.PlayChatSoundEffect((uint)se));
     }
 
+    private static string MyHomeWorld() => PlayerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";
+
     /// <summary>True if this name (and world, when known) is the logged-in character.</summary>
     private static bool IsMe(string name, string world)
     {
@@ -376,7 +397,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework framework)
     {
-        if (Config.HideVanillaChat && Config.EnterOpensChatHub && ClientState.IsLoggedIn)
+        // Enter, "/" or Reply would open the game's chat box: type in XIVChatHub instead whenever
+        // it's your chat (its window is open, or the game's chat is hidden).
+        if (Config.EnterOpensChatHub && ClientState.IsLoggedIn && (Config.HideVanillaChat || ChatWindow.IsOpen))
             TakeOverGameChatInput();
 
         var shouldHide = Config.HideVanillaChat && ChatWindow.IsOpen && ClientState.IsLoggedIn;
