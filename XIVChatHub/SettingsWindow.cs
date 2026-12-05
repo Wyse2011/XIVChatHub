@@ -779,8 +779,8 @@ public sealed class SettingsWindow : Window
             }
 
             styleChanged |= Checkbox("One colour for all chat text", t0.UseSingleTextColor, v => t0.UseSingleTextColor = v);
-            Help("Names, messages, timestamps and tags all use this colour (alert highlights keep theirs). " +
-                 "Leave it off to keep channel and people colours.");
+            Help("Names, messages, timestamps and tags all use this colour. People you've given a colour " +
+                 "(Settings → People) and alert highlights keep theirs. Leave it off to keep channel colours too.");
             if (t0.UseSingleTextColor)
             {
                 ImGui.SameLine();

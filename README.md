@@ -45,10 +45,11 @@ XIVChatHub is a chat window laid out like Discord:
   (see-through, closer to the game's style). You can also right-click any channel → Colour.
 - **Outlined text** (Settings → Appearance → Text style): give all chat text (names, messages,
   timestamps, tags, the channel bar, controls and command list) an outline in any colour and
-  thickness, and optionally use **one colour for all text**. One click sets **white text with a
+  thickness, and optionally use **one colour for all text** (people you've given a colour keep theirs). One click sets **white text with a
   black outline**, which is readable on any background. "Outline only" keeps your channel and
   people colours. The box you're typing in isn't outlined.
-- **People colours:** give friends (or yourself) their own colour. It shows on their name in
+- **People colours:** give friends (or yourself) their own colour. The colour menu shows a live
+  preview of how they'll look in chat, with your outline and background. It shows on their name in
   *every* channel (Say, Party, FC…) and in tells (`You >> Them` uses your colour and theirs).
   Tell text stays your tell colour unless you tick "Colour the text of their tells too". Their
   message text in other channels and their whisper button can use it too. Right-click

@@ -38,7 +38,7 @@ public sealed record PluginEntry(
 public sealed partial class CommandCatalog
 {
     private List<CommandSuggestion> all = [];
-    private long builtAt = long.MinValue;
+    private long builtAt = -1; // -1 = never built (or invalidated)
     private const long RefreshMs = 5_000;
 
     public int GameCount { get; private set; }
@@ -58,7 +58,7 @@ public sealed partial class CommandCatalog
     public int LockedEmoteCount { get; private set; }
 
     /// <summary>Forces a rebuild next time (e.g. you just unlocked an emote).</summary>
-    public void Invalidate() => builtAt = long.MinValue;
+    public void Invalidate() => builtAt = -1;
 
     // Chat-channel commands, always available (the game's own sheet has them too, but these come
     // with plain-English descriptions and are listed first).
@@ -111,7 +111,7 @@ public sealed partial class CommandCatalog
     {
         get
         {
-            if (Environment.TickCount64 - builtAt > RefreshMs)
+            if (builtAt < 0 || Environment.TickCount64 - builtAt > RefreshMs)
                 Rebuild();
             return all;
         }

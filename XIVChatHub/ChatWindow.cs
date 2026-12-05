@@ -842,7 +842,7 @@ public sealed unsafe class ChatWindow : Window
             var pc = Config.FindPlayerColor(thread.Name, thread.World);
             Label(T.MutedText, "@");
             ImGui.SameLine(0, 6);
-            Label(pc?.Color ?? T.TellColor, thread.Name);
+            Label(pc?.Color ?? T.TellColor, thread.Name, exact: pc != null);
             if (!string.IsNullOrEmpty(thread.World))
             {
                 ImGui.SameLine(0, 8);
@@ -917,7 +917,7 @@ public sealed unsafe class ChatWindow : Window
 
             if (!string.IsNullOrEmpty(e.Sender))
             {
-                DrawMessageText(e, MessageTextColor(e, pc));
+                DrawMessageText(e, MessageTextColor(e, pc, out var personal), exact: personal);
                 MessageContextMenu(e);
             }
             ImGui.PopID();
@@ -940,12 +940,17 @@ public sealed unsafe class ChatWindow : Window
         return e.Outgoing ? null : Config.FindPlayerColor(e.Sender, e.SenderWorld);
     }
 
-    private Vector4 MessageTextColor(ChatEntry e, PlayerColor? pc)
+    /// <param name="personal">True when the colour is a person's own colour (it then beats "one colour for all text").</param>
+    private Vector4 MessageTextColor(ChatEntry e, PlayerColor? pc, out bool personal)
     {
+        personal = false;
         // Tells stay the tell colour; a person's colour only tints their own tells' text if asked.
         if (Channels.IsTell(e.Type))
-            return !e.Outgoing && pc is { ColorTellText: true } ? pc.Color : T.TellColor;
-        if (pc is { ColorMessages: true }) return pc.Color;
+        {
+            if (!e.Outgoing && pc is { ColorTellText: true }) { personal = true; return pc.Color; }
+            return T.TellColor;
+        }
+        if (pc is { ColorMessages: true }) { personal = true; return pc.Color; }
         return T.ColorMessageTextByChannel ? T.ColorFor(e.Type) : T.Text;
     }
 
@@ -980,15 +985,15 @@ public sealed unsafe class ChatWindow : Window
         {
             // "You >> Them": your name in your colour, theirs in theirs, the arrow in the tell colour.
             var mine = Config.FindPlayerColor(e.Sender, e.SenderWorld);
-            Label(mine?.Color ?? channelColor, e.Sender);
+            Label(mine?.Color ?? channelColor, e.Sender, exact: mine != null);
             ImGui.SameLine(0, 6);
             Label(channelColor, ">>");
             ImGui.SameLine(0, 6);
-            Label(pc?.Color ?? channelColor, e.Target);
+            Label(pc?.Color ?? channelColor, e.Target, exact: pc != null);
         }
         else
         {
-            Label(pc?.Color ?? channelColor, e.Sender);
+            Label(pc?.Color ?? channelColor, e.Sender, exact: pc != null);
             if (ImGui.IsItemClicked(ImGuiMouseButton.Left) && !suggestionsHovered && !string.IsNullOrEmpty(e.SenderWorld))
                 OpenWhisper($"{e.Sender}@{e.SenderWorld}");
             if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(e.SenderWorld))
@@ -1010,9 +1015,10 @@ public sealed unsafe class ChatWindow : Window
     /// with a coloured bar on the left (like a Discord mention) and/or their matched words
     /// highlighted, depending on the alert's style.
     /// </summary>
-    private void DrawMessageText(ChatEntry e, Vector4 color)
+    private void DrawMessageText(ChatEntry e, Vector4 color, bool exact = false)
     {
-        color = Chat(color);
+        if (!exact)
+            color = Chat(color);
         var rule = e.Alert.Rule;
         var words = rule != null && rule.Highlight != HighlightStyle.MessageOnly && e.Alert.Hits.Count > 0;
         var hasAt = e.Text.IndexOf(AutoTranslate.Open) >= 0;
@@ -1182,9 +1188,11 @@ public sealed unsafe class ChatWindow : Window
         Txt(dl, pos, ImGui.ColorConvertU32ToFloat4(col), text);
 
     /// <summary>A line of chat text in a colour (outlined if enabled). Works with SameLine like ImGui.TextColored.</summary>
-    private void Label(Vector4 col, string text)
+    /// <param name="exact">Use this colour as is (a person's colour), even with "one colour for all text" on.</param>
+    private void Label(Vector4 col, string text, bool exact = false)
     {
-        col = Chat(col);
+        if (!exact)
+            col = Chat(col);
         if (!T.OutlineText)
         {
             ImGui.TextColored(col, text);
@@ -1305,6 +1313,8 @@ public sealed unsafe class ChatWindow : Window
         if (ImGui.IsItemDeactivatedAfterEdit())
             Config.Save();
 
+        ColorPreview(pc, name);
+
         var msgs = pc.ColorMessages;
         if (ImGui.Checkbox("Colour their messages too", ref msgs)) { pc.ColorMessages = msgs; Config.Save(); }
         var tells = pc.ColorTellText;
@@ -1319,6 +1329,42 @@ public sealed unsafe class ChatWindow : Window
             Config.PlayerColors.Remove(pc);
             Config.Save();
         }
+    }
+
+    /// <summary>
+    /// How this person will look in chat with the current theme: their name (and text, if
+    /// coloured) on the chat background, with the outline if it's switched on.
+    /// </summary>
+    private void ColorPreview(PlayerColor pc, string name)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var lineH = ImGui.GetTextLineHeight();
+        var width = MathF.Max(ImGui.GetContentRegionAvail().X, 240f);
+        var p = ImGui.GetCursorScreenPos();
+        var size = new Vector2(width, lineH * 3 + 16);
+        dl.AddRectFilled(p, p + size, U32(T.MainBackground with { W = 1f }), 6f);
+        dl.AddRect(p, p + size, U32(T.Divider), 6f);
+
+        var x = p.X + 10;
+        var y = p.Y + 6;
+        Txt(dl, new Vector2(x, y), T.MutedText, "Preview");
+        y += lineH + 2;
+
+        // Line 1: [FC] Name 12:34
+        var tag = "[FC] ";
+        Txt(dl, new Vector2(x, y), Chat(T.ChannelColor(ChannelId.FreeCompany)), tag);
+        var nx = x + ImGui.CalcTextSize(tag).X;
+        Txt(dl, new Vector2(nx, y), pc.Color, name);
+        Txt(dl, new Vector2(nx + ImGui.CalcTextSize(name).X + 8, y), Chat(T.MutedText), FormatTime(DateTime.Now));
+        y += lineH;
+
+        // Line 2: their message text
+        var text = pc.ColorMessages ? pc.Color : Chat(T.ColorMessageTextByChannel ? T.ChannelColor(ChannelId.FreeCompany) : T.Text);
+        Txt(dl, new Vector2(x, y), text, "Hey! Want to run some maps?");
+
+        ImGui.Dummy(size);
+        if (T.UseSingleTextColor)
+            ImGui.TextDisabled("\"One colour for all text\" is on: people's colours still win.");
     }
 
     // =====================================================================================
