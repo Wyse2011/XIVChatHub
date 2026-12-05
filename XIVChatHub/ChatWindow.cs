@@ -1167,7 +1167,7 @@ public sealed unsafe class ChatWindow : Window
 
         if (custom)
         {
-            DrawRichText(e.Text, color, hits, rule?.Color ?? color, width);
+            DrawRichText(e.Text, color, hits, rule?.Color ?? color, width, rule is { Outline: true } ? rule.OutlineColor : null);
         }
         else
         {
@@ -1242,7 +1242,8 @@ public sealed unsafe class ChatWindow : Window
     /// Wrapped text drawn word by word: outline, alert word highlights and auto-translate colour.
     /// Skips drawing when off screen.
     /// </summary>
-    private void DrawRichText(string text, Vector4 color, List<AlertHit> hits, Vector4 hitColor, float width)
+    private void DrawRichText(string text, Vector4 color, List<AlertHit> hits, Vector4 hitColor, float width,
+                              Vector4? hitOutline = null)
     {
         var dl = ImGui.GetWindowDrawList();
         var origin = ImGui.GetCursorScreenPos();
@@ -1262,7 +1263,18 @@ public sealed unsafe class ChatWindow : Window
                     case KindAlert:
                         var psz = ImGui.CalcTextSize(piece, false, -1f);
                         dl.AddRectFilled(p - new Vector2(2, 0), p + psz + new Vector2(2, 0), U32(hitColor with { W = 0.30f }), 3f);
-                        Txt(dl, p, hitColor, piece);
+                        if (hitOutline is { } ho)
+                        {
+                            // The alert's own outline wins for its words.
+                            var previous = personOutline;
+                            personOutline = ho;
+                            Txt(dl, p, hitColor, piece);
+                            personOutline = previous;
+                        }
+                        else
+                        {
+                            Txt(dl, p, hitColor, piece);
+                        }
                         break;
                     case KindAutoTranslate:
                         if (!char.IsWhiteSpace(piece[0]))
@@ -1421,6 +1433,31 @@ public sealed unsafe class ChatWindow : Window
             if (e.Outgoing && Channels.IsTell(e.Type) && ImGui.BeginMenu($"Colour for {e.Target}"))
             {
                 PlayerColorEditor(e.Target, e.TargetWorld);
+                ImGui.EndMenu();
+            }
+
+            // An alert fired on this line: offer to ignore it when it's part of a phrase ("Blood Rose").
+            if (e.Alert.RuleHits.Count > 0 && ImGui.BeginMenu("Don't alert for…"))
+            {
+                foreach (var (hit, rule) in e.Alert.RuleHits.DistinctBy(h => (h.Hit.Start, h.Rule)))
+                {
+                    var word = e.Text.Substring(hit.Start, hit.Length);
+                    ImGui.TextDisabled($"\"{word}\" ({rule.Name})");
+                    foreach (var phrase in IgnoreCandidates(e.Text, hit))
+                    {
+                        if (ImGui.MenuItem($"  \"{phrase}\"##{rule.Name}{hit.Start}{phrase}"))
+                            AddIgnorePhrase(rule, phrase);
+                    }
+                    ImGui.SetNextItemWidth(200);
+                    if (ImGui.InputTextWithHint($"##ign{rule.Name}{hit.Start}", "or type a phrase, Enter", ref ignoreCustom, 60,
+                            ImGuiInputTextFlags.EnterReturnsTrue) && ignoreCustom.Trim().Length > 0)
+                    {
+                        AddIgnorePhrase(rule, ignoreCustom.Trim());
+                        ignoreCustom = "";
+                        ImGui.CloseCurrentPopup();
+                    }
+                    ImGui.Spacing();
+                }
                 ImGui.EndMenu();
             }
 
@@ -1947,6 +1984,47 @@ public sealed unsafe class ChatWindow : Window
         if (pad != null) return IsGposeBlockedPrefix(PadSendPrefix(pad));
         if (channel is { } c && c is not ChannelId.General and not ChannelId.System) return Config.GposeBlocked!.Contains(c.ToString());
         return false;
+    }
+
+    // ------------------------------------------------------------------ alert exceptions
+
+    private string ignoreCustom = "";
+
+    /// <summary>Phrases around a match to offer as exceptions: "Blood Rose", "Rose Garden", "Blood Rose Garden".</summary>
+    private static List<string> IgnoreCandidates(string text, AlertHit hit)
+    {
+        static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c is '\'' or '-';
+
+        // Word before.
+        var i = hit.Start - 1;
+        while (i >= 0 && char.IsWhiteSpace(text[i])) i--;
+        var prevEnd = i + 1;
+        while (i >= 0 && IsWordChar(text[i])) i--;
+        var prevStart = i + 1;
+
+        // Word after.
+        var j = hit.Start + hit.Length;
+        while (j < text.Length && char.IsWhiteSpace(text[j])) j++;
+        var nextStart = j;
+        while (j < text.Length && IsWordChar(text[j])) j++;
+        var nextEnd = j;
+
+        var list = new List<string>();
+        var hasPrev = prevEnd > prevStart && prevEnd <= hit.Start;
+        var hasNext = nextEnd > nextStart && nextStart >= hit.Start + hit.Length;
+        if (hasPrev) list.Add(text[prevStart..(hit.Start + hit.Length)]);
+        if (hasNext) list.Add(text[hit.Start..nextEnd]);
+        if (hasPrev && hasNext) list.Add(text[prevStart..nextEnd]);
+        return list.Select(p => System.Text.RegularExpressions.Regex.Replace(p, @"\s+", " ").Trim())
+                   .Where(p => p.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private void AddIgnorePhrase(AlertRule rule, string phrase)
+    {
+        if (!rule.IgnorePhrases.Contains(phrase, StringComparer.OrdinalIgnoreCase))
+            rule.IgnorePhrases.Add(phrase);
+        Config.Save();
+        plugin.Alerts.Invalidate();
     }
 
     // ------------------------------------------------------------------ pads

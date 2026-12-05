@@ -40,8 +40,15 @@ public class AlertRule
 
     public bool IgnoreMyOwnMessages { get; set; } = true;
 
+    /// <summary>Phrases that cancel a match inside them, e.g. "Blood Rose" for a "Rose" alert.</summary>
+    public List<string> IgnorePhrases { get; set; } = new();
+
     public Vector4 Color { get; set; } = new(1f, 0.78f, 0.25f, 1f);
     public HighlightStyle Highlight { get; set; } = HighlightStyle.MessageAndWords;
+
+    /// <summary>Outline the matched words (in this colour) so they stand out even more.</summary>
+    public bool Outline { get; set; }
+    public Vector4 OutlineColor { get; set; } = new(0f, 0f, 0f, 1f);
 
     public AlertSoundKind Sound { get; set; } = AlertSoundKind.Game;
     public int GameSound { get; set; } = 2;
@@ -79,11 +86,15 @@ public sealed class AlertResult
 {
     public static readonly AlertResult None = new([], null);
 
-    public AlertResult(List<AlertHit> hits, AlertRule? rule)
+    public AlertResult(List<AlertHit> hits, AlertRule? rule, List<(AlertHit Hit, AlertRule Rule)>? ruleHits = null)
     {
         Hits = hits;
         Rule = rule;
+        RuleHits = ruleHits ?? [];
     }
+
+    /// <summary>Each match with the alert that made it (before merging), for "ignore this" menus.</summary>
+    public List<(AlertHit Hit, AlertRule Rule)> RuleHits { get; }
 
     /// <summary>Every matched range (merged across rules), for word highlighting.</summary>
     public List<AlertHit> Hits { get; }
@@ -97,7 +108,7 @@ public sealed class AlertEngine
 {
     private readonly Func<NameAlertSettings> nameAlert;
     private readonly Func<List<AlertRule>> rules;
-    private List<(AlertRule Rule, Regex Regex)> compiled = [];
+    private List<(AlertRule Rule, Regex Regex, Regex? Ignore)> compiled = [];
     private string compiledKey = "";
 
     /// <summary>Bumped whenever rules change, so cached results on messages can be recomputed.</summary>
@@ -134,7 +145,7 @@ public sealed class AlertEngine
 
         compiledKey = key;
         Errors.Clear();
-        var list = new List<(AlertRule, Regex)>();
+        var list = new List<(AlertRule, Regex, Regex?)>();
 
         var na = nameAlert();
         if (na.Enabled)
@@ -151,7 +162,7 @@ public sealed class AlertEngine
             if (words.Count > 0)
             {
                 var r = Compile(na.Rule, words);
-                if (r != null) list.Add((na.Rule, r));
+                if (r != null) list.Add((na.Rule, r, CompileIgnore(na.Rule)));
             }
         }
 
@@ -160,7 +171,7 @@ public sealed class AlertEngine
             if (!rule.Enabled || string.IsNullOrWhiteSpace(rule.Pattern))
                 continue;
             var r = rule.IsRegex ? CompileRegex(rule, rule.Pattern) : Compile(rule, SplitWords(rule.Pattern));
-            if (r != null) list.Add((rule, r));
+            if (r != null) list.Add((rule, r, CompileIgnore(rule)));
         }
 
         compiled = list;
@@ -179,7 +190,7 @@ public sealed class AlertEngine
     }
 
     private static string RuleKey(AlertRule r) =>
-        $"{r.WholeWord}{r.CaseSensitive}{r.IgnoreMyOwnMessages}{string.Join(',', r.Channels.Order())}";
+        $"{r.WholeWord}{r.CaseSensitive}{r.IgnoreMyOwnMessages}{string.Join(',', r.Channels.Order())}|{string.Join('\u0001', r.IgnorePhrases)}";
 
     private static IEnumerable<string> SplitWords(string s) =>
         s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(w => w.Length > 0);
@@ -191,9 +202,31 @@ public sealed class AlertEngine
         if (alternatives.Length == 0)
             return null;
         var body = $"(?:{string.Join('|', alternatives)})";
-        // \b doesn't work next to symbols, so use "not a letter/digit" lookarounds instead.
-        var pattern = rule.WholeWord ? $@"(?<![\p{{L}}\p{{N}}]){body}(?![\p{{L}}\p{{N}}])" : body;
-        return CompileRegex(rule, pattern);
+        return CompileRegex(rule, rule.WholeWord ? WholeWord(body) : body);
+    }
+
+    /// <summary>
+    /// Whole-word match: not touching letters or digits, and not part of a hyphenated word
+    /// ("Wyse-BTN", "Mega-Wyse"). Apostrophes and punctuation are fine ("Wyse's", "Wyse!").
+    /// </summary>
+    private static string WholeWord(string body) =>
+        $@"(?<![\p{{L}}\p{{N}}])(?<![\p{{L}}\p{{N}}]-){body}(?![\p{{L}}\p{{N}}])(?!-[\p{{L}}\p{{N}}])";
+
+    private Regex? CompileIgnore(AlertRule rule)
+    {
+        var phrases = rule.IgnorePhrases.Select(p => p.Trim()).Where(p => p.Length > 0)
+            .OrderByDescending(p => p.Length).Select(Regex.Escape).ToArray();
+        if (phrases.Length == 0)
+            return null;
+        try
+        {
+            return new Regex(WholeWord($"(?:{string.Join('|', phrases)})"),
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
     }
 
     private Regex? CompileRegex(AlertRule rule, string pattern)
@@ -219,7 +252,8 @@ public sealed class AlertEngine
 
         AlertRule? first = null;
         var hits = new List<AlertHit>();
-        foreach (var (rule, regex) in compiled)
+        var ruleHits = new List<(AlertHit, AlertRule)>();
+        foreach (var (rule, regex, ignore) in compiled)
         {
             if (fromSelf && rule.IgnoreMyOwnMessages)
                 continue;
@@ -238,13 +272,34 @@ public sealed class AlertEngine
                 continue;
             }
 
-            first ??= rule;
+            // Ranges of any "ignore when part of" phrases in this message.
+            var ignored = new List<(int Start, int End)>();
+            if (ignore != null)
+            {
+                try
+                {
+                    foreach (Match im in ignore.Matches(text))
+                        ignored.Add((im.Index, im.Index + im.Length));
+                }
+                catch (RegexMatchTimeoutException) { }
+            }
+
+            var any = false;
             foreach (Match m in matches)
-                if (m.Length > 0)
-                    hits.Add(new AlertHit(m.Index, m.Length));
+            {
+                if (m.Length == 0) continue;
+                if (ignored.Any(r => m.Index < r.End && m.Index + m.Length > r.Start))
+                    continue; // e.g. "Rose" inside "Blood Rose"
+                var hit = new AlertHit(m.Index, m.Length);
+                hits.Add(hit);
+                ruleHits.Add((hit, rule));
+                any = true;
+            }
+            if (any)
+                first ??= rule;
         }
 
-        return first == null ? AlertResult.None : new AlertResult(Merge(hits), first);
+        return first == null ? AlertResult.None : new AlertResult(Merge(hits), first, ruleHits);
     }
 
     /// <summary>Sorts and merges overlapping ranges.</summary>

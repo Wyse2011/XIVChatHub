@@ -384,6 +384,7 @@ public sealed class SettingsWindow : Window
             changed |= Checkbox("Last name", na.LastName, v => na.LastName = v);
             ImGui.SameLine();
             changed |= Checkbox("Full name", na.FullName, v => na.FullName = v);
+            ImGui.TextDisabled("Hyphenated names, like retainers (Wyse-BTN), don't count.");
 
             var nick = na.Nicknames;
             ImGui.SetNextItemWidth(300);
@@ -527,6 +528,14 @@ public sealed class SettingsWindow : Window
         }
         changed |= Checkbox("Ignore my own messages", rule.IgnoreMyOwnMessages, v => rule.IgnoreMyOwnMessages = v);
 
+        // Exceptions: phrases that contain the word but shouldn't alert ("Blood Rose").
+        var ignore = string.Join(", ", rule.IgnorePhrases);
+        ImGui.SetNextItemWidth(320);
+        if (ImGui.InputTextWithHint("Ignore when part of", "e.g. Blood Rose, Rose Garden", ref ignore, 500))
+            rule.IgnorePhrases = ignore.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        changed |= ImGui.IsItemDeactivatedAfterEdit();
+        Help("If the word is inside one of these phrases, it doesn't alert. Tip: right-click a highlighted message → Don't alert for…");
+
         // Look
         var col = rule.Color;
         if (ImGui.ColorEdit4("Highlight colour", ref col, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoAlpha))
@@ -539,6 +548,17 @@ public sealed class SettingsWindow : Window
         {
             rule.Highlight = (HighlightStyle)style;
             changed = true;
+        }
+
+        changed |= Checkbox("Outline the words", rule.Outline, v => rule.Outline = v);
+        Help("Gives the matched words an outline so they pop (not used with \"Highlight message only\").");
+        if (rule.Outline)
+        {
+            ImGui.SameLine();
+            var oc = rule.OutlineColor;
+            if (ImGui.ColorEdit4("Outline colour##alertoutline", ref oc, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoAlpha))
+                rule.OutlineColor = oc;
+            changed |= ImGui.IsItemDeactivatedAfterEdit();
         }
 
         // Sound
