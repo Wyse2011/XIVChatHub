@@ -127,6 +127,11 @@ public class Configuration : IPluginConfiguration
     /// <summary>Your own keyword alerts.</summary>
     public List<AlertRule> Alerts { get; set; } = new();
 
+    // ------------------------------------------------------------------ pads
+
+    /// <summary>Pads: views that follow a set of people (Inkwell / Snooper style).</summary>
+    public List<PadConfig> Pads { get; set; } = new();
+
     // ------------------------------------------------------------------ helpers
 
     /// <summary>Fills in defaults for settings that need them (call once after loading).</summary>

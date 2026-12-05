@@ -54,11 +54,13 @@ public sealed class WhisperThread
 }
 
 /// <summary>What the user is looking at: a channel, or a whisper thread.</summary>
-public readonly record struct ViewKey(ChannelId? Channel, string? Whisper)
+public readonly record struct ViewKey(ChannelId? Channel, string? Whisper, int? Pad = null)
 {
     public static ViewKey Of(ChannelId c) => new(c, null);
     public static ViewKey OfWhisper(string key) => new(null, key);
+    public static ViewKey OfPad(int id) => new(null, null, id);
     public bool IsWhisper => Whisper != null;
+    public bool IsPad => Pad != null;
 }
 
 /// <summary>
@@ -79,6 +81,9 @@ public sealed class ChatStore
     public List<WhisperThread> WhisperOrder { get; } = new();
 
     public ViewKey Selected { get; set; } = ViewKey.Of(ChannelId.General);
+
+    /// <summary>Every line a player said (any channel, tells, emotes), for pads. Newest last.</summary>
+    public List<ChatEntry> PlayerLines { get; } = new();
 
     /// <summary>The most recent line seen of each LogKind (real examples for the filter settings).</summary>
     public Dictionary<int, ChatEntry> LastSeen { get; } = new();
@@ -155,6 +160,10 @@ public sealed class ChatStore
             }
 
             LastSeen[(int)entry.Type] = entry;
+
+            // Pads look through everything players said (including your own lines).
+            if (!string.IsNullOrEmpty(entry.Sender))
+                Append(PlayerLines, entry, max * 5);
 
             // Lines hidden from ALL aren't stored there, so battle spam can't push chat out.
             // (Hiding a type later also hides it on screen straight away; see ChatWindow.)

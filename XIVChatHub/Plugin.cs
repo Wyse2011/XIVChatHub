@@ -27,6 +27,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
     [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;
     [PluginService] internal static IUnlockState UnlockState { get; private set; } = null!;
+    [PluginService] internal static ITargetManager TargetManager { get; private set; } = null!;
 
     private const string Command = "/xivchathub";
     private const string ShortCommand = "/chathub";
@@ -43,6 +44,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public TextFont ChatFont { get; } = new();
     public AlertEngine Alerts { get; private set; } = null!;
     public CommandCatalog Commands { get; } = new();
+    public PadManager Pads { get; private set; } = null!;
 
     private readonly HashSet<string> namesTaughtToSpellChecker = new(StringComparer.OrdinalIgnoreCase);
     public WindowSystem WindowSystem { get; } = new("XIVChatHub");
@@ -55,6 +57,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Config.ApplyDefaults();
         Alerts = new AlertEngine(() => Config.NameAlert, () => Config.Alerts);
+        Pads = new PadManager(this);
         Store = new ChatStore(Config);
         Store.WhisperAlert += OnWhisperAlert;
 
@@ -246,6 +249,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         entry.AlertVersion = Alerts.Version;
 
         Store.Add(entry, whisperKey, fromHistory);
+        Pads.OnNewLine(entry, fromHistory);
 
         if (entry.Alert.Rule is { } rule && !fromHistory)
             FireAlert(rule, entry);
@@ -477,6 +481,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework framework)
     {
+        Pads.Update(); // who you're targeting, for pads that follow your target
+
         // Enter, "/" or Reply would open the game's chat box: type in XIVChatHub instead whenever
         // it's your chat (its window is open, or the game's chat is hidden).
         if (Config.EnterOpensChatHub && ClientState.IsLoggedIn && (Config.HideVanillaChat || ChatWindow.IsOpen))

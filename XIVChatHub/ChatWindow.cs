@@ -161,6 +161,8 @@ public sealed unsafe class ChatWindow : Window
         {
             // Whatever is on screen counts as read.
             Store.MarkRead(Store.Selected);
+            if (Store.Selected.Pad is { } viewingPad)
+                plugin.Pads.MarkRead(viewingPad);
             if (Store.Selected != lastView)
             {
                 lastView = Store.Selected;
@@ -338,6 +340,8 @@ public sealed unsafe class ChatWindow : Window
             if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
                 draggingWhisper = null;
 
+            DrawPadButtons();
+
             RailSeparator();
 
             if (RailIconButton("newdm", FontAwesomeIcon.Plus, "New whisper", "Start a whisper"))
@@ -346,6 +350,10 @@ public sealed unsafe class ChatWindow : Window
                 ImGui.OpenPopup("##newdm");
             }
             DrawNewWhisperPopup();
+
+            if (RailIconButton("newpad", FontAwesomeIcon.UserFriends, "New pad",
+                    "New pad: follow a group of people and see everything they say (adds your current target)"))
+                NewPadFromTarget();
 
         }
     }
@@ -533,7 +541,7 @@ public sealed unsafe class ChatWindow : Window
     /// </summary>
     private RailResult RailButton(string id, string label, string tooltip, Vector4 accent,
                                   bool selected, int unread, bool alert, long alertTick, bool muted = false,
-                                  int mentions = 0, string? dragKey = null)
+                                  int mentions = 0, string? dragKey = null, bool shake = true)
     {
         var dl = ImGui.GetWindowDrawList();
         var start = ImGui.GetCursorScreenPos();
@@ -550,8 +558,8 @@ public sealed unsafe class ChatWindow : Window
             WhisperDragDrop(dragKey, label);
 
         // Shake: big wobble when the tell lands, then a nudge every few seconds until you look.
-        var shake = 0f;
-        if (alert && Config.ShakeOnWhisper)
+        var wobble = 0f;
+        if (alert && shake && Config.ShakeOnWhisper)
         {
             var elapsed = Environment.TickCount64 - alertTick;
             if (elapsed >= ShakeDurationMs)
@@ -559,10 +567,10 @@ public sealed unsafe class ChatWindow : Window
             if (elapsed is >= 0 and < (long)ShakeDurationMs)
             {
                 var p = elapsed / ShakeDurationMs;
-                shake = MathF.Sin(elapsed / 1000f * 55f) * 6f * (1f - p);
+                wobble = MathF.Sin(elapsed / 1000f * 55f) * 6f * (1f - p);
             }
         }
-        var pos = basePos with { X = basePos.X + shake };
+        var pos = basePos with { X = basePos.X + wobble };
 
         // Narrow: circle when idle, rounded square when hovered/selected. Wide: rounded rows.
         var rounding = wide ? 8f : selected || hovered ? 15f : size.X / 2f;
@@ -846,6 +854,12 @@ public sealed unsafe class ChatWindow : Window
             Store.Select(ViewKey.Of(ChannelId.General));
             view = Store.Selected;
         }
+        currentPad = view.Pad is { } pid ? plugin.Pads.Get(pid) : null;
+        if (view.IsPad && currentPad == null)
+        {
+            Store.Select(ViewKey.Of(ChannelId.General));
+            view = Store.Selected;
+        }
 
         if (!ImGui.BeginChild("##main", Vector2.Zero, false, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
         {
@@ -854,13 +868,23 @@ public sealed unsafe class ChatWindow : Window
         }
 
         DrawHeader(view, thread);
+        if (currentPad != null)
+            DrawPadToolbar(currentPad);
 
         var inputHeight = ImGui.GetTextLineHeight() + 16f /* frame padding */ + 14f /* margins */;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(16, 8));
         if (ImGui.BeginChild("##messages", new Vector2(0, -inputHeight), false, ImGuiWindowFlags.AlwaysUseWindowPadding))
         {
-            var messages = thread != null ? (IReadOnlyList<ChatEntry>)thread.Messages : Store.Messages(view.Channel!.Value);
-            DrawMessages(messages, isAll: view.Channel == ChannelId.General);
+            IReadOnlyList<ChatEntry> messages =
+                currentPad != null ? Store.PlayerLines.Where(e => plugin.Pads.Shows(currentPad, e)).ToList()
+                : thread != null ? thread.Messages
+                : Store.Messages(view.Channel!.Value);
+            if (currentPad != null && messages.Count == 0)
+                ImGui.TextColored(T.MutedText, currentPad.People.Count == 0 && !currentPad.FollowTarget
+                    ? "Add people to this pad and everything they say shows up here, in every channel."
+                    : "Nothing from these people yet this session.");
+            else
+                DrawMessages(messages, isAll: view.Channel == ChannelId.General, showTags: currentPad != null);
 
             if (scrollToBottom || ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 4f)
                 ImGui.SetScrollHereY(1f);
@@ -907,6 +931,15 @@ public sealed unsafe class ChatWindow : Window
             if (ImGui.SmallButton("Close"))
                 Store.CloseThread(thread.Key);
         }
+        else if (currentPad is { } pad)
+        {
+            Label(T.MutedText, "Pad");
+            ImGui.SameLine(0, 6);
+            Label(pad.Color, pad.Name, exact: true);
+            ImGui.SameLine(0, 12);
+            var who = pad.People.Count == 1 ? "1 person" : $"{pad.People.Count} people";
+            Label(T.MutedText, pad.FollowTarget ? $"{who} + your target" : who);
+        }
         else
         {
             var def = Channels.Get(view.Channel!.Value);
@@ -923,7 +956,7 @@ public sealed unsafe class ChatWindow : Window
         ImGui.SetCursorScreenPos(p + new Vector2(0, headerHeight + 1));
     }
 
-    private void DrawMessages(IReadOnlyList<ChatEntry> messages, bool isAll)
+    private void DrawMessages(IReadOnlyList<ChatEntry> messages, bool isAll, bool showTags = false)
     {
         var alertVersion = plugin.Alerts.Refresh();
         if (messages.Count == 0)
@@ -960,7 +993,7 @@ public sealed unsafe class ChatWindow : Window
             {
                 if (i > 0)
                     ImGui.Dummy(new Vector2(0, 4));
-                DrawGroupHeader(e, pc, showChannelTag: isAll);
+                DrawGroupHeader(e, pc, showChannelTag: isAll || showTags);
             }
 
             if (!string.IsNullOrEmpty(e.Sender))
@@ -1317,6 +1350,24 @@ public sealed unsafe class ChatWindow : Window
                 PlayerColorEditor(e.Sender, e.SenderWorld);
                 ImGui.EndMenu();
             }
+            if (hasPerson && ImGui.BeginMenu($"Add {e.Sender} to a pad"))
+            {
+                var person = string.IsNullOrEmpty(e.SenderWorld) ? e.Sender : $"{e.Sender}@{e.SenderWorld}";
+                foreach (var p in plugin.Pads.Pads)
+                {
+                    var member = plugin.Pads.IsMember(p, e.Sender, e.SenderWorld);
+                    if (ImGui.MenuItem(p.Name, "", member, !member))
+                        plugin.Pads.AddPerson(p, person);
+                }
+                if (plugin.Pads.Pads.Count > 0)
+                    ImGui.Separator();
+                if (ImGui.MenuItem("New pad with them"))
+                {
+                    var created = plugin.Pads.Create(e.Sender.Split(' ')[0], [person]);
+                    Store.Select(ViewKey.OfPad(created.Id));
+                }
+                ImGui.EndMenu();
+            }
             if (e.Outgoing && Channels.IsTell(e.Type) && ImGui.BeginMenu($"Colour for {e.Target}"))
             {
                 PlayerColorEditor(e.Target, e.TargetWorld);
@@ -1422,10 +1473,12 @@ public sealed unsafe class ChatWindow : Window
     private void DrawInput(ViewKey view, WhisperThread? thread)
     {
         var def = view.Channel.HasValue ? Channels.Get(view.Channel.Value) : null;
-        var canSend = thread != null || def?.SendPrefix != null;
+        var pad = currentPad;
+        var canSend = thread != null || pad != null || def?.SendPrefix != null;
 
         string hint;
-        if (thread != null) hint = $"Message @{thread.Name}";
+        if (pad != null) hint = $"Message ({PadSendLabel(pad)}) from {pad.Name}";
+        else if (thread != null) hint = $"Message @{thread.Name}";
         else if (def!.Id == ChannelId.General) hint = "Message your active game channel, or type a /command";
         else if (def.SendPrefix != null) hint = $"Message #{def.Name.ToLowerInvariant().Replace(' ', '-')}";
         else hint = "You can't send messages here — type a /command or pick another channel";
@@ -1502,6 +1555,8 @@ public sealed unsafe class ChatWindow : Window
         string outgoing;
         if (text.StartsWith('/'))
             outgoing = text;
+        else if (pad != null)
+            outgoing = PadSendPrefix(pad) + text;
         else if (thread != null)
             outgoing = $"/tell {thread.Key} {text}";
         else if (canSend)
@@ -1517,6 +1572,240 @@ public sealed unsafe class ChatWindow : Window
         }
 
         plugin.Send(outgoing);
+    }
+
+    // ------------------------------------------------------------------ pads
+
+    private PadConfig? currentPad;
+    private string padAddName = "";
+
+    private static string PadShort(string name)
+    {
+        var words = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length >= 2)
+            return string.Concat(words.Take(3).Select(w => char.ToUpperInvariant(w[0])));
+        return name.Length <= 3 ? name : name[..3];
+    }
+
+    private void DrawPadButtons()
+    {
+        var pads = plugin.Pads.Pads;
+        if (pads.Count == 0)
+            return;
+
+        RailSeparator();
+        foreach (var pad in pads.ToArray())
+        {
+            var view = ViewKey.OfPad(pad.Id);
+            var selected = Store.Selected == view;
+            var state = plugin.Pads.State(pad.Id);
+            var blinking = pad.Blink && state.Unread > 0 && !selected;
+            var people = pad.People.Count == 0 ? "nobody yet" : string.Join(", ", pad.People.Select(p => p.Split('@')[0]));
+            var tooltip = $"Pad: {pad.Name}\n{people}{(pad.FollowTarget ? " + your target" : "")}";
+            var r = RailButton($"pad{pad.Id}", WideRail ? pad.Name : PadShort(pad.Name), tooltip, pad.Color,
+                selected, state.Unread, blinking, state.AlertTick, shake: false);
+
+            if (r.Clicked)
+                Store.Select(view);
+            if (r.RightClicked)
+                ImGui.OpenPopup($"ctx_pad{pad.Id}");
+            if (ImGui.BeginPopup($"ctx_pad{pad.Id}"))
+            {
+                if (ImGui.BeginMenu("Rename"))
+                {
+                    var name = pad.Name;
+                    ImGui.SetNextItemWidth(180);
+                    if (ImGui.InputText("##padname", ref name, 40) && name.Trim().Length > 0)
+                        pad.Name = name;
+                    if (ImGui.IsItemDeactivatedAfterEdit())
+                        Config.Save();
+                    ImGui.EndMenu();
+                }
+                if (ImGui.BeginMenu("Colour"))
+                {
+                    var c = pad.Color;
+                    if (ImGui.ColorPicker4("##padcol", ref c, ImGuiColorEditFlags.NoSidePreview | ImGuiColorEditFlags.NoAlpha))
+                        pad.Color = c;
+                    if (ImGui.IsItemDeactivatedAfterEdit())
+                        Config.Save();
+                    ImGui.EndMenu();
+                }
+                var idx = pads.IndexOf(pad);
+                if (ImGui.MenuItem("Move up", "", false, idx > 0)) plugin.Pads.Move(pad.Id, idx - 1);
+                if (ImGui.MenuItem("Move down", "", false, idx < pads.Count - 1)) plugin.Pads.Move(pad.Id, idx + 1);
+                if (ImGui.MenuItem("Mark as read")) plugin.Pads.MarkRead(pad.Id);
+                ImGui.Separator();
+                if (ImGui.MenuItem("Delete pad"))
+                    plugin.Pads.Delete(pad.Id);
+                ImGui.EndPopup();
+            }
+        }
+    }
+
+    /// <summary>New pad; if you're targeting a player, they're added and the pad is named after them.</summary>
+    private void NewPadFromTarget()
+    {
+        var t = plugin.Pads.FollowedTarget;
+        var pad = t is { } target
+            ? plugin.Pads.Create(target.Name.Split(' ')[0], [string.IsNullOrEmpty(target.World) ? target.Name : $"{target.Name}@{target.World}"])
+            : plugin.Pads.Create();
+        Store.Select(ViewKey.OfPad(pad.Id));
+    }
+
+    private static readonly (string Label, string Prefix)[] PadChannels = BuildPadChannels();
+
+    private static (string, string)[] BuildPadChannels()
+    {
+        var list = new List<(string, string)>
+        {
+            ("Say", "/s "), ("Party", "/p "), ("Free Company", "/fc "), ("Alliance", "/a "),
+            ("Yell", "/y "), ("Shout", "/sh "), ("Emote (/em)", "/em "), ("Novice Network", "/n "),
+        };
+        for (var i = 1; i <= 8; i++) list.Add(($"Linkshell {i}", $"/l{i} "));
+        for (var i = 1; i <= 8; i++) list.Add(($"Cross-world LS {i}", $"/cwl{i} "));
+        return list.ToArray();
+    }
+
+    private static string PadSendPrefix(PadConfig pad) =>
+        pad.SendTo.StartsWith("tell:") ? $"/tell {pad.SendTo[5..]} " : pad.SendTo;
+
+    private static string PadSendLabel(PadConfig pad)
+    {
+        if (pad.SendTo.StartsWith("tell:"))
+            return $"tell {pad.SendTo[5..].Split('@')[0]}";
+        return PadChannels.FirstOrDefault(c => c.Prefix == pad.SendTo).Label ?? pad.SendTo.Trim();
+    }
+
+    /// <summary>The bar under a pad's header: add people, follow target, send-to, alerts, and the people tags.</summary>
+    private void DrawPadToolbar(PadConfig pad)
+    {
+        var pm = plugin.Pads;
+        var target = pm.FollowedTarget;
+        var changed = false;
+
+        ImGui.SetCursorPos(ImGui.GetCursorPos() + new Vector2(16, 6));
+        ImGui.BeginGroup();
+
+        ImGui.BeginDisabled(target == null);
+        if (ImGui.SmallButton("+ Target") && target is { } t)
+            pm.AddPerson(pad, string.IsNullOrEmpty(t.World) ? t.Name : $"{t.Name}@{t.World}");
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(target is { } tt ? $"Add {tt.Name} to this pad" : "Target a player first");
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("+ By name"))
+        {
+            padAddName = "";
+            ImGui.OpenPopup("##padaddname");
+        }
+        if (ImGui.BeginPopup("##padaddname"))
+        {
+            ImGui.TextUnformatted("Add who?");
+            if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
+            ImGui.SetNextItemWidth(220);
+            var go = ImGui.InputTextWithHint("##padname", "First Last (or First Last@World)", ref padAddName, 64, ImGuiInputTextFlags.EnterReturnsTrue);
+            go |= ImGui.Button("Add");
+            if (go && padAddName.Trim().Contains(' '))
+            {
+                pm.AddPerson(pad, padAddName.Trim());
+                ImGui.CloseCurrentPopup();
+            }
+            ImGui.EndPopup();
+        }
+
+        ImGui.SameLine();
+        var follow = pad.FollowTarget;
+        if (ImGui.Checkbox("Follow target", ref follow)) { pad.FollowTarget = follow; changed = true; }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Also show whoever you have targeted right now (like Snooper).");
+
+        ImGui.SameLine();
+        var mine = pad.IncludeMyLines;
+        if (ImGui.Checkbox("My lines", ref mine)) { pad.IncludeMyLines = mine; changed = true; }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Include what you say, and tells you send to people in this pad.");
+
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(150);
+        if (ImGui.BeginCombo("##padsend", $"Send: {PadSendLabel(pad)}"))
+        {
+            foreach (var (label, prefix) in PadChannels)
+                if (ImGui.Selectable(label, pad.SendTo == prefix)) { pad.SendTo = prefix; changed = true; }
+            if (pad.People.Count > 0)
+            {
+                ImGui.Separator();
+                foreach (var person in pad.People)
+                {
+                    var key = "tell:" + Plugin.NormalizeTellTarget(person);
+                    if (ImGui.Selectable($"Tell {person.Split('@')[0]}", pad.SendTo == key)) { pad.SendTo = key; changed = true; }
+                }
+            }
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Alerts"))
+            ImGui.OpenPopup("##padalerts");
+        if (ImGui.BeginPopup("##padalerts"))
+        {
+            ImGui.TextUnformatted($"When someone in \"{pad.Name}\" posts:");
+            var blink = pad.Blink;
+            if (ImGui.Checkbox("Blink the pad's button", ref blink)) { pad.Blink = blink; changed = true; }
+            var sound = pad.Sound;
+            if (ImGui.Checkbox("Play a sound", ref sound)) { pad.Sound = sound; changed = true; }
+            if (pad.Sound)
+            {
+                ImGui.SameLine();
+                var se = pad.SoundEffect;
+                ImGui.SetNextItemWidth(120);
+                if (ImGui.SliderInt("##padse", ref se, 1, 16, "<se.%d>")) { pad.SoundEffect = se; AlertSound.PlayGame(se); }
+                if (ImGui.IsItemDeactivatedAfterEdit()) changed = true;
+            }
+            var away = pad.AlertOnlyWhenAway;
+            if (ImGui.Checkbox("Only when I'm not looking at this pad", ref away)) { pad.AlertOnlyWhenAway = away; changed = true; }
+            ImGui.EndPopup();
+        }
+
+        // People tags (click to remove), wrapping to new lines as needed.
+        ImGui.Dummy(new Vector2(0, 2));
+        string? remove = null;
+        var first = true;
+        foreach (var person in pad.People)
+        {
+            var at = person.IndexOf('@');
+            var name = at >= 0 ? person[..at] : person;
+            var world = at >= 0 ? person[(at + 1)..] : "";
+            var label = $"{name}  ×";
+            var w = ImGui.CalcTextSize(label).X + ImGui.GetStyle().FramePadding.X * 2;
+            if (!first)
+            {
+                ImGui.SameLine();
+                if (ImGui.GetContentRegionAvail().X < w) ImGui.NewLine();
+            }
+            first = false;
+            var col = Config.FindPlayerColor(name, world)?.Color ?? pad.Color;
+            ImGui.PushStyleColor(ImGuiCol.Text, col);
+            if (ImGui.SmallButton($"{label}##{person}"))
+                remove = person;
+            ImGui.PopStyleColor();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(world.Length > 0 ? $"{name} · {world}\nClick to remove" : $"{name}\nClick to remove");
+        }
+        if (pad.FollowTarget)
+        {
+            if (!first) ImGui.SameLine();
+            first = false;
+            ImGui.TextColored(T.MutedText, target is { } ft ? $"+ following your target: {ft.Name}" : "+ following your target (no one targeted)");
+        }
+        if (first)
+            ImGui.TextColored(T.MutedText, "Nobody here yet: target someone and click + Target, or add them by name.");
+
+        ImGui.EndGroup();
+        ImGui.Dummy(new Vector2(0, 2));
+
+        if (remove != null)
+            pm.RemovePerson(pad, remove);
+        if (changed)
+            Config.Save();
     }
 
     // ------------------------------------------------------------------ auto-translate picker
@@ -1932,6 +2221,14 @@ public sealed unsafe class ChatWindow : Window
 
         if (thread != null)
             return T.TellColor;
+
+        if (currentPad != null)
+        {
+            var prefix = PadSendPrefix(currentPad).Trim();
+            if (prefix.StartsWith("/tell", StringComparison.OrdinalIgnoreCase)) return T.TellColor;
+            if (prefix.Equals("/em", StringComparison.OrdinalIgnoreCase)) return T.EmoteColor;
+            return CommandChannels.TryGetValue(prefix, out var pch) ? T.ChannelColor(pch) : T.InputText;
+        }
 
         if (def == null || def.Id == ChannelId.System)
             return T.InputText;

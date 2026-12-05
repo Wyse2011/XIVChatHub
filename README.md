@@ -28,6 +28,21 @@ XIVChatHub is a chat window laid out like Discord:
   button with their initials. When a new tell comes in, the button **pulses orange/red and
   shakes**. It shakes again every 5 seconds until you open it. You also get a red badge, the
   `<se>` sound of your choice, and the window opens if it was closed.
+- **Pads** (the third section, under whispers; inspired by Inkwell and Snooper): a pad follows a
+  group of people and shows **everything they say in every channel** (say, emotes, yells, party,
+  FC, linkshells, tells), including lines from before you added them, with channel tags. Your own
+  lines and tells you send them are included too ("My lines").
+  - **New pad** (bottom of the bar) creates one, adding your current target if you have one. Or
+    right-click anyone in chat → *Add to a pad* → pick a pad or *New pad with them*.
+  - In a pad: **+ Target**, **+ By name**, **Follow target** (also shows whoever you're targeting,
+    like Snooper), and **My lines**. People appear as tags in their colour; click one to remove
+    them.
+  - **Send:** each pad has its own send-to (Say, Party, FC, Emote, linkshells…, or a tell to
+    anyone in the pad), so typing in a pad goes where you want.
+  - **Alerts per pad:** the pad's button blinks with an unread count, and/or plays a `<se.#>`
+    sound, when someone in it posts. By default this only happens when you're not looking at it.
+  - Right-click a pad to rename it, change its colour, move it, mark it read or delete it. Pads and
+    their people are saved; the chat they show is from this session.
 - **Reorder whispers:** drag a whisper button onto another to take its place, or right-click →
   Move (up, down, to the top, to the bottom). New conversations always appear at the bottom.
   Pinned conversations remember their order after a restart.
@@ -225,6 +240,7 @@ If you also have the dev-plugin version loaded, disable it, because both use the
 | `AlertSound.cs` | Plays game sounds or .wav/.mp3 files (Windows MCI) |
 | `AutoTranslate.cs` | The game's auto-translate dictionary (Completion sheet) and sending it as real payloads |
 | `CommandGuideWindow.cs` | The Command Guide window |
+| `Pads.cs` | Pads: who's in them, follow-target, which lines they show, and their alerts |
 | `CommandCatalog.cs` | Game + plugin slash commands for autocomplete |
 | `ChatKinds.cs` | Every game chat type, grouped, with example lines (drives the ALL-feed filter) |
 | `Channels.cs` | Rail channel definitions: names, short labels, colours, send prefixes, chat types |
