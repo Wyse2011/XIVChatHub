@@ -1,0 +1,89 @@
+# Builds XIVChatHub on every push to main and publishes it as a GitHub Release.
+#
+# Each release carries two files:
+#   latest.zip - the plugin itself
+#   repo.json  - a Dalamud custom-repository feed
+#
+# In game, add this URL once under /xlsettings -> Experimental -> Custom Plugin Repositories:
+#   https://github.com/Wyse2011/XIVChatHub/releases/latest/download/repo.json
+# and Dalamud will offer every new release as an update.
+
+name: Build & Release
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - '.gitignore'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to create releases
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  PLUGIN_NAME: XIVChatHub
+  # Major.minor of the plugin. Each push becomes MAJOR.MINOR.<build number>.0.
+  # Bump this by hand for a big release (e.g. 0.2, 1.0).
+  VERSION_PREFIX: '0.1'
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download Dalamud (live)
+        run: |
+          curl -sSfL -o dalamud.zip https://goatcorp.github.io/dalamud-distrib/latest.zip
+          mkdir -p dalamud
+          python -c "import zipfile; zipfile.ZipFile('dalamud.zip').extractall('dalamud')"
+          echo "Dalamud version: $(curl -sSfL https://goatcorp.github.io/dalamud-distrib/version)"
+
+      - name: Work out version
+        id: ver
+        run: |
+          VERSION="${VERSION_PREFIX}.${GITHUB_RUN_NUMBER}.0"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building $VERSION"
+
+      - name: Build
+        run: >
+          dotnet build "$PLUGIN_NAME/$PLUGIN_NAME.csproj" -c Release
+          "-p:DalamudLibPath=$GITHUB_WORKSPACE/dalamud/"
+          "-p:Version=${{ steps.ver.outputs.version }}"
+
+      - name: Package
+        run: >
+          python .github/scripts/package.py
+          --name "$PLUGIN_NAME"
+          --version "${{ steps.ver.outputs.version }}"
+          --build-dir "$PLUGIN_NAME/bin/Release"
+          --manifest "$PLUGIN_NAME/$PLUGIN_NAME.json"
+          --repo "$GITHUB_REPOSITORY"
+          --tag "${{ steps.ver.outputs.tag }}"
+          --out-dir dist
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git log -1 --pretty=format:'%s%n%n%b' > notes.txt
+          gh release create "${{ steps.ver.outputs.tag }}" dist/latest.zip dist/repo.json \
+            --title "$PLUGIN_NAME ${{ steps.ver.outputs.version }}" \
+            --notes-file notes.txt \
+            --target "$GITHUB_SHA" \
+            --latest
