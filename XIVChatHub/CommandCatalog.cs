@@ -9,8 +9,25 @@ public sealed record CommandSuggestion(
     string Command,          // "/penumbra"
     string[] Aliases,        // other spellings that also match ("/s", "/say"…)
     string Description,      // one line
-    string? Source,          // plugin name ("Penumbra", "Dalamud"), or null for the game
-    bool Hidden = false);    // plugin marked it "don't show in help" (still suggested, ranked lower)
+    string? Source,          // plugin name ("Penumbra", "Dalamud"), "Chat", "Emote", or null for other game commands
+    bool Hidden = false,     // plugin marked it "don't show in help" (still suggested, ranked lower)
+    CommandKind Kind = CommandKind.Game,
+    string Usage = "");      // longer "how to use it" text for the Command Guide
+
+public enum CommandKind { Chat, Plugin, Emote, Game }
+
+/// <summary>An installed plugin: what it is, whether it's running, its commands, and how to open it.</summary>
+public sealed record PluginEntry(
+    string Name,
+    string InternalName,
+    string Summary,
+    string Author,
+    string Version,
+    bool Loaded,
+    bool HasMainUi,
+    bool HasConfigUi,
+    Dalamud.Plugin.IExposedPlugin? Handle,
+    List<CommandSuggestion> Commands);
 
 /// <summary>
 /// Every slash command we can autocomplete: the game's own (from its TextCommand sheet, with
@@ -26,6 +43,68 @@ public sealed partial class CommandCatalog
 
     public int GameCount { get; private set; }
     public int PluginCount { get; private set; }
+    public int EmoteCount { get; private set; }
+
+    /// <summary>Every installed plugin (plus Dalamud itself), with its commands. Loaded ones first.</summary>
+    public IReadOnlyList<PluginEntry> Plugins
+    {
+        get
+        {
+            _ = All; // make sure it's fresh
+            return plugins;
+        }
+    }
+    private List<PluginEntry> plugins = [];
+    public int LockedEmoteCount { get; private set; }
+
+    /// <summary>Forces a rebuild next time (e.g. you just unlocked an emote).</summary>
+    public void Invalidate() => builtAt = long.MinValue;
+
+    // Chat-channel commands, always available (the game's own sheet has them too, but these come
+    // with plain-English descriptions and are listed first).
+    private static readonly CommandSuggestion[] ChatCommands = BuildChatCommands();
+
+    private static CommandSuggestion[] BuildChatCommands()
+    {
+        var list = new List<CommandSuggestion>
+        {
+            Chat("/say", ["/s"], "Say: talk to people near you",
+                "/say message  (or /s message)\nEveryone close to you sees it."),
+            Chat("/yell", ["/y"], "Yell: talk to people in a wider area",
+                "/yell message  (or /y message)\nReaches further than Say, but not the whole zone."),
+            Chat("/shout", ["/sh"], "Shout: talk to everyone in the zone",
+                "/shout message  (or /sh message)\nEveryone in the zone sees it. Use sparingly!"),
+            Chat("/party", ["/p"], "Party chat",
+                "/party message  (or /p message)\nOnly your party sees it."),
+            Chat("/alliance", ["/a"], "Alliance chat",
+                "/alliance message  (or /a message)\nOnly works in an alliance raid."),
+            Chat("/freecompany", ["/fc"], "Free Company chat",
+                "/fc message\nEveryone in your Free Company who's online sees it."),
+            Chat("/tell", ["/t"], "Whisper someone",
+                "/tell First Last@World message\nThe @World part can be left off for people on your home world.\n" +
+                "Tip: /tell <t> message whispers your current target."),
+            Chat("/reply", ["/r"], "Reply to the last person who whispered you",
+                "/reply message  (or /r message)\nSends a tell to whoever whispered you last."),
+            Chat("/beginner", ["/n", "/novice"], "Novice Network chat",
+                "/n message\nOnly works if you're in the Novice Network (new players and mentors)."),
+            Chat("/pvpteam", [], "PvP Team chat", "/pvpteam message\nOnly your PvP team sees it."),
+            Chat("/echo", ["/e"], "A message only you can see",
+                "/echo message  (or /e message)\nShows a line in your own chat that nobody else sees. Handy in macros."),
+            Chat("/emote", ["/em"], "Custom emote (needs text after it)",
+                "/em waves hello  →  \"Your Name waves hello.\"\nNeeds text after it: describe what your character does. " +
+                "It's sent to people nearby, like Say."),
+        };
+        for (var i = 1; i <= 8; i++)
+            list.Add(Chat($"/linkshell{i}", [$"/l{i}"], $"Linkshell {i} chat",
+                $"/l{i} message\nOnly members of your linkshell in slot {i} see it."));
+        for (var i = 1; i <= 8; i++)
+            list.Add(Chat($"/cwlinkshell{i}", [$"/cwl{i}"], $"Cross-world Linkshell {i} chat",
+                $"/cwl{i} message\nOnly members of your cross-world linkshell in slot {i} see it (any world)."));
+        return list.ToArray();
+    }
+
+    private static CommandSuggestion Chat(string cmd, string[] aliases, string desc, string usage) =>
+        new(cmd, aliases, desc, "Chat", Kind: CommandKind.Chat, Usage: usage);
     public string? LastError { get; private set; }
 
     public IReadOnlyList<CommandSuggestion> All
@@ -40,7 +119,7 @@ public sealed partial class CommandCatalog
 
     /// <summary>Plugin commands grouped by plugin, for the settings list.</summary>
     public IEnumerable<IGrouping<string, CommandSuggestion>> ByPlugin =>
-        All.Where(s => s.Source != null).GroupBy(s => s.Source!).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
+        All.Where(s => s.Kind == CommandKind.Plugin).GroupBy(s => s.Source!).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
 
     public void Rebuild()
     {
@@ -48,6 +127,14 @@ public sealed partial class CommandCatalog
         LastError = null;
         var list = new List<CommandSuggestion>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // ---- Chat-channel commands first.
+        foreach (var c in ChatCommands)
+        {
+            seen.Add(c.Command);
+            foreach (var a in c.Aliases) seen.Add(a);
+            list.Add(c);
+        }
 
         // ---- Plugin commands: everything registered with Dalamud, by every plugin.
         var pluginCount = 0;
@@ -57,6 +144,9 @@ public sealed partial class CommandCatalog
             var byInternal = plugins
                 .GroupBy(p => p.InternalName, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.First().Name, StringComparer.OrdinalIgnoreCase);
+            var summaryByName = plugins
+                .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => Summary(g.First()), StringComparer.OrdinalIgnoreCase);
             var guessKeys = plugins.Where(p => p.IsLoaded)
                 .Select(p => (p.Name, Keys: new[] { Key(p.InternalName), Key(p.Name) }))
                 .ToList();
@@ -73,7 +163,12 @@ public sealed partial class CommandCatalog
                     source = byInternal.TryGetValue(owner, out var name) ? name : owner;
                 source ??= GuessPlugin(cmd, guessKeys) ?? "Plugin";
 
-                list.Add(new CommandSuggestion(cmd, [], FirstLine(info.HelpMessage), source, !info.ShowInHelp));
+                // No help text? Use the plugin's own one-line description instead.
+                var desc = FirstLine(info.HelpMessage);
+                if (desc.Length == 0 && summaryByName.TryGetValue(source, out var summary) && summary.Length > 0)
+                    desc = $"{source}: {summary}";
+                list.Add(new CommandSuggestion(cmd, [], desc, source, !info.ShowInHelp, CommandKind.Plugin,
+                    Usage: string.IsNullOrWhiteSpace(info.HelpMessage) ? desc : info.HelpMessage.Trim()));
                 pluginCount++;
             }
         }
@@ -83,14 +178,62 @@ public sealed partial class CommandCatalog
             Plugin.Log.Warning(ex, "Couldn't list plugin commands");
         }
 
-        // ---- Game commands.
+        // ---- Emotes: only the ones this character has unlocked.
+        var emoteCommands = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var emoteCount = 0;
+        var lockedCount = 0;
+        try
+        {
+            foreach (var emote in Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Emote>())
+            {
+                if (emote.TextCommand.ValueNullable is not { } tc)
+                    continue;
+                var command = tc.Command.ExtractText().Trim();
+                var name = emote.Name.ExtractText().Trim();
+                if (!command.StartsWith('/') || name.Length == 0)
+                    continue;
+
+                var aliases = new[] { tc.ShortCommand, tc.Alias, tc.ShortAlias }
+                    .Select(a => a.ExtractText().Trim())
+                    .Where(a => a.StartsWith('/') && !a.Equals(command, StringComparison.OrdinalIgnoreCase))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+
+                // Remember every emote command (unlocked or not) so the general game list skips them.
+                emoteCommands.Add(command);
+                foreach (var a in aliases) emoteCommands.Add(a);
+
+                if (!Plugin.UnlockState.IsEmoteUnlocked(emote))
+                {
+                    lockedCount++;
+                    continue;
+                }
+                if (!seen.Add(command))
+                    continue;
+                foreach (var a in aliases) seen.Add(a);
+
+                var category = emote.EmoteCategory.ValueNullable?.Name.ExtractText();
+                var desc = string.IsNullOrWhiteSpace(category) ? $"Emote: {name}" : $"Emote: {name}  ·  {category}";
+                var usage = $"{name} emote.\n{command} on its own, or with someone targeted to do it at them.\n" +
+                            $"{command} motion plays only the animation, with no chat message.";
+                list.Add(new CommandSuggestion(command, aliases, desc, "Emote", Kind: CommandKind.Emote, Usage: usage));
+                emoteCount++;
+            }
+        }
+        catch (Exception ex)
+        {
+            LastError = (LastError == null ? "" : LastError + " ") + $"Emotes: {ex.Message}";
+            Plugin.Log.Warning(ex, "Couldn't read emotes");
+        }
+
+        // ---- Other game commands.
         var gameCount = 0;
         try
         {
             foreach (var row in Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.TextCommand>())
             {
                 var command = row.Command.ExtractText().Trim();
-                if (!command.StartsWith('/') || !seen.Add(command))
+                if (!command.StartsWith('/') || emoteCommands.Contains(command) || !seen.Add(command))
                     continue;
 
                 var aliases = new[] { row.ShortCommand, row.Alias, row.ShortAlias }
@@ -100,7 +243,8 @@ public sealed partial class CommandCatalog
                     .ToArray();
                 foreach (var a in aliases) seen.Add(a);
 
-                list.Add(new CommandSuggestion(command, aliases, FirstLine(row.Description.ExtractText()), null));
+                var full = row.Description.ExtractText().Replace("\r", "").Trim();
+                list.Add(new CommandSuggestion(command, aliases, FirstLine(full), null, Usage: full));
                 gameCount++;
             }
         }
@@ -110,8 +254,49 @@ public sealed partial class CommandCatalog
             Plugin.Log.Warning(ex, "Couldn't read the game's command list");
         }
 
+        // ---- Plugin directory (every installed plugin, with its commands).
+        try
+        {
+            var byPlugin = list.Where(x => x.Kind == CommandKind.Plugin)
+                .GroupBy(x => x.Source!, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.OrderBy(x => x.Command, StringComparer.OrdinalIgnoreCase).ToList(),
+                              StringComparer.OrdinalIgnoreCase);
+
+            var entries = new List<PluginEntry>
+            {
+                new("Dalamud", "Dalamud", "The plugin framework itself: plugin installer, settings, logs and dev tools.",
+                    "goatcorp", "", true, false, false, null, byPlugin.GetValueOrDefault("Dalamud") ?? []),
+            };
+            foreach (var p in Plugin.PluginInterface.InstalledPlugins
+                         .GroupBy(p => p.InternalName, StringComparer.OrdinalIgnoreCase)
+                         .Select(g => g.OrderByDescending(x => x.IsLoaded).First()))
+            {
+                entries.Add(new PluginEntry(
+                    p.Name, p.InternalName, Summary(p), p.Manifest.Author ?? "", p.Version?.ToString() ?? "",
+                    p.IsLoaded, p.HasMainUi, p.HasConfigUi, p,
+                    byPlugin.GetValueOrDefault(p.Name) ?? []));
+            }
+            // Commands whose owner didn't match a plugin by name (rare): list them under their source.
+            foreach (var (src, cmds) in byPlugin)
+                if (!entries.Any(e => e.Name.Equals(src, StringComparison.OrdinalIgnoreCase)))
+                    entries.Add(new PluginEntry(src, src, "", "", "", true, false, false, null, cmds));
+
+            plugins = entries
+                .OrderByDescending(e => e.Name == "Dalamud")
+                .ThenByDescending(e => e.Loaded)
+                .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            LastError = (LastError == null ? "" : LastError + " ") + $"Plugin list: {ex.Message}";
+            Plugin.Log.Warning(ex, "Couldn't list installed plugins");
+        }
+
         GameCount = gameCount;
         PluginCount = pluginCount;
+        EmoteCount = emoteCount;
+        LockedEmoteCount = lockedCount;
         all = list;
     }
 
@@ -132,8 +317,8 @@ public sealed partial class CommandCatalog
 
         return ranked
             .OrderBy(r => r.Rank)
-            // With just "/", show plugin commands first (they're the ones you forget), then the game's.
-            .ThenBy(r => q == "/" && r.S.Source == null ? 1 : 0)
+            // With just "/": chat channels, then plugins, then emotes, then other game commands.
+            .ThenBy(r => q == "/" ? (int)r.S.Kind : 0)
             .ThenBy(r => r.S.Command.Length)
             .ThenBy(r => r.S.Command, StringComparer.OrdinalIgnoreCase)
             .Take(max)
@@ -251,6 +436,21 @@ public sealed partial class CommandCatalog
     }
 
     private static string Key(string s) => KeyRegex().Replace(s.ToLowerInvariant(), "");
+
+    /// <summary>A plugin's one-line description (its punchline, else the first line of its description).</summary>
+    private static string Summary(Dalamud.Plugin.IExposedPlugin p)
+    {
+        try
+        {
+            var m = p.Manifest;
+            if (!string.IsNullOrWhiteSpace(m.Punchline)) return FirstLine(m.Punchline);
+            return FirstLine(m.Description);
+        }
+        catch
+        {
+            return "";
+        }
+    }
 
     private static string FirstLine(string? text)
     {

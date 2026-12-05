@@ -84,13 +84,36 @@ XIVChatHub is a chat window laid out like Discord:
   hidden), pressing Enter, `/` or your reply key puts your cursor in XIVChatHub's message box
   instead of the game's. It opens the window if it's closed, and anything already typed (like
   the `/`) carries over.
-- **Command autocomplete:** type `/` and a list pops up above the message box. It includes every
-  command registered by every installed plugin (with the plugin's real name, read from Dalamud,
-  and its help text) plus the game's own commands (with short forms and descriptions). `/` alone
+- **Command autocomplete:** type `/` and a list pops up above the message box. It includes the
+  chat-channel commands (`/s`, `/p`, `/fc`, `/t`, `/l1`, `/cwl1`…), **the emotes your character has
+  unlocked** (`/sit`, `/laugh`… while locked ones like `/balldance` stay hidden until you get
+  them, and the list updates as soon as you unlock one), every command registered by every
+  installed plugin (with the plugin's real name, read from Dalamud, and its help text), and the
+  game's other commands. `/` alone
   lists everything; `/pe` narrows it to `/penumbra` from Penumbra. **Tab / Shift+Tab** (or
   **Up/Down**) move through the list, **Enter** or a click uses the highlighted one, the mouse
-  wheel scrolls, and **Esc** hides it. Settings → **Commands** lists them all, grouped by plugin,
-  with a filter. `/xivchathub commands` shows how many were found.
+  wheel scrolls, and **Esc** hides it. Plugin commands without help text show
+  the plugin's own description. Typing part of a plugin's *name* also finds its commands
+  (`/simple` → Simple Tweaks).
+- **Auto-translate**, like the game's Tab menu: press **Tab** in the message box (when no command
+  list is showing) or click the translate button at its right end. Pick a category (Greetings,
+  Questions, Answers, Trade, Tactics, Roles, Jobs, Places…; the same ones as the game) and a phrase,
+  or search all phrases at once. Phrases go into your message between the game's green/red arrows
+  and are sent as **real auto-translate**, so every player sees them in their own language. Phrases
+  in messages you receive are shown in the auto-translate colour (green by default; change it in
+  the theme). Spell check ignores them.
+- **Command Guide** (the book button pinned above Move/Lock/Settings/Close, or
+  `/xivchathub guide`): one place for everything you can type, in tabs. **Chat** (`/s`, `/p`,
+  `/tell`…), **Emotes** (the ones you've unlocked), **Plugins** (by plugin), **Game** (every
+  other game command), and **Text tags** (`<t>` your target, `<me>`, `<flag>`, `<pos>`, `<1>`–`<8>`,
+  `<se.1>`–`<se.16>`…). Hover any item for how to use it (e.g. `/emote` needs text after it).
+  Click to put it in the message box: a command goes at the front ("hello" becomes "/p hello"),
+  and a tag is added at the end. The search box looks through every tab at once.
+- **Plugins & commands** (Settings tab, or `/xivchathub plugins`): every installed plugin
+  (Dalamud included, e.g. `/xlsettings`, `/xlplugins`), what it does, author and version, all
+  its commands with descriptions, and **Open** / **Settings** buttons for plugins that have
+  windows. Plugins that are installed but not running are listed too. There's a filter box to
+  search by plugin, command or description.
 - **Mute notifications** for any channel or person: right-click → **Mute notifications**, or use
   Settings → General → Notifications. Muted channels don't show unread badges. Muted people don't
   badge, shake, play a sound, or pop the window open. Muted buttons are dimmed and marked.
@@ -196,6 +219,8 @@ If you also have the dev-plugin version loaded, disable it, because both use the
 | `Plugin.cs` | Entry point: services, `/xivchathub`, chat capture, hiding/restoring vanilla chat |
 | `Alerts.cs` | Alert rules, the name alert, and the matching engine (whole-word, regex, channels) |
 | `AlertSound.cs` | Plays game sounds or .wav/.mp3 files (Windows MCI) |
+| `AutoTranslate.cs` | The game's auto-translate dictionary (Completion sheet) and sending it as real payloads |
+| `CommandGuideWindow.cs` | The Command Guide window |
 | `CommandCatalog.cs` | Game + plugin slash commands for autocomplete |
 | `ChatKinds.cs` | Every game chat type, grouped, with example lines (drives the ALL-feed filter) |
 | `Channels.cs` | Rail channel definitions: names, short labels, colours, send prefixes, chat types |

@@ -26,6 +26,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
     [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;
+    [PluginService] internal static IUnlockState UnlockState { get; private set; } = null!;
 
     private const string Command = "/xivchathub";
     private const string ShortCommand = "/chathub";
@@ -47,6 +48,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public WindowSystem WindowSystem { get; } = new("XIVChatHub");
     public ChatWindow ChatWindow { get; }
     public SettingsWindow SettingsWindow { get; }
+    public CommandGuideWindow GuideWindow { get; }
 
     public Plugin()
     {
@@ -58,15 +60,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         // Dictionaries load in the background; spell check switches on when they're ready.
         Task.Run(LoadSpellChecker);
+        AutoTranslate.LoadInBackground();
 
         ChatWindow = new ChatWindow(this);
         SettingsWindow = new SettingsWindow(this);
+        GuideWindow = new CommandGuideWindow(this);
         WindowSystem.AddWindow(ChatWindow);
         WindowSystem.AddWindow(SettingsWindow);
+        WindowSystem.AddWindow(GuideWindow);
 
         CommandManager.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history. \"/xivchathub lock\" / \"unlock\" locks the window in place.",
+            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history. \"/xivchathub lock\" / \"unlock\" locks the window in place. \"/xivchathub guide\" opens the Command Guide.",
         });
         CommandManager.AddHandler(ShortCommand, new CommandInfo(OnCommand)
         {
@@ -85,6 +90,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 LoadGameHistory();
             ChatGui.ChatMessage += OnChatMessage;
         });
+        // New emote (or anything) unlocked, or a different character: refresh command suggestions.
+        UnlockState.Unlock += OnUnlock;
+        ClientState.Login += Commands.Invalidate;
         Framework.Update += OnFrameworkUpdate;
 
         ChatWindow.IsOpen = Config.OpenOnLoad;
@@ -93,6 +101,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public void Dispose()
     {
         Framework.Update -= OnFrameworkUpdate;
+        UnlockState.Unlock -= OnUnlock;
+        ClientState.Login -= Commands.Invalidate;
         ChatGui.ChatMessage -= OnChatMessage;
 
         PluginInterface.UiBuilder.Draw -= WindowSystem.Draw;
@@ -118,6 +128,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
         }
 
+        if (a.Equals("guide", StringComparison.OrdinalIgnoreCase) || a.Equals("help", StringComparison.OrdinalIgnoreCase))
+        {
+            GuideWindow.Toggle();
+            return;
+        }
+
         if (a.Equals("lock", StringComparison.OrdinalIgnoreCase) || a.Equals("unlock", StringComparison.OrdinalIgnoreCase))
         {
             var want = a.Equals("lock", StringComparison.OrdinalIgnoreCase);
@@ -127,10 +143,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
         }
 
-        if (a.Equals("commands", StringComparison.OrdinalIgnoreCase))
+        if (a.Equals("commands", StringComparison.OrdinalIgnoreCase) || a.Equals("plugins", StringComparison.OrdinalIgnoreCase))
         {
             Commands.Rebuild();
-            ChatGui.Print($"[XIVChatHub] Found {Commands.PluginCount} plugin commands and {Commands.GameCount} game commands." +
+            ChatGui.Print($"[XIVChatHub] Found {Commands.PluginCount} plugin commands, {Commands.EmoteCount} unlocked emotes " +
+                          $"({Commands.LockedEmoteCount} locked, hidden) and {Commands.GameCount} other game commands." +
                           (Commands.LastError != null ? $" Problem: {Commands.LastError}" : ""));
             SettingsWindow.OpenTab(SettingsWindow.Tab.Commands);
             return;
@@ -233,6 +250,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (entry.Alert.Rule is { } rule && !fromHistory)
             FireAlert(rule, entry);
     }
+
+    private void OnUnlock(Lumina.Excel.RowRef rowRef) => Commands.Invalidate();
 
     // ---------------------------------------------------------------- alerts
 
@@ -490,6 +509,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (focus == null || !IsInside(focus, chatLog, textInput))
             return; // some other text box (market board search etc.) — leave it alone
 
+        // If you're already typing in XIVChatHub, the game only grabbed the same keystroke
+        // (e.g. "/"): throw its copy away instead of adding it twice ("//").
+        var keepTyped = !ChatWindow.IsTyping;
+
         var typed = "";
         if (textInput != null)
         {
@@ -500,7 +523,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
 
         stage->ClearFocus();
-        ChatWindow.TakeOverInput(CleanTyped(typed));
+        ChatWindow.TakeOverInput(keepTyped ? CleanTyped(typed) : "");
     }
 
     private static AtkComponentTextInput* FindTextInput(AtkUnitBase* addon)

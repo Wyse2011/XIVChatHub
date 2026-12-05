@@ -27,6 +27,10 @@ public static unsafe class ChatSender
     /// <summary>Must be called on the framework thread.</summary>
     public static void Send(string text)
     {
+        // Auto-translate phrases become "<at:group,key>" placeholders first, so the rest is plain
+        // text that can be checked the normal way.
+        text = AutoTranslate.ToPlaceholders(text);
+
         if (Validate(text) is { } error)
         {
             Plugin.ChatGui.PrintError($"[XIVChatHub] {error}");
@@ -37,19 +41,30 @@ public static unsafe class ChatSender
         if (uiModule == null)
             return;
 
-        var str = Utf8String.FromString(text);
+        // Strip anything the game wouldn't allow a player to type (raw payload bytes etc.).
+        // If sanitising changed the text, refuse rather than send something different.
+        var check = Utf8String.FromString(text);
         try
         {
-            // Strip anything the game wouldn't allow a player to type (raw payload bytes etc.).
-            // If sanitising changed the text, refuse rather than send something different.
-            var original = str->ToString();
-            str->SanitizeString((AllowedEntities)0x27F, null);
-            if (str->ToString() != original)
+            var original = check->ToString();
+            check->SanitizeString((AllowedEntities)0x27F, null);
+            if (check->ToString() != original)
             {
                 Plugin.ChatGui.PrintError("[XIVChatHub] Message contained characters the game doesn't allow.");
                 return;
             }
+        }
+        finally
+        {
+            check->Dtor(true);
+        }
 
+        // Now swap the placeholders for the game's real auto-translate payloads and send.
+        var bytes = AutoTranslate.ReplacePlaceholders(Encoding.UTF8.GetBytes(text));
+        bytes = [.. bytes, 0]; // null-terminated, as the game expects
+        var str = Utf8String.FromSequence(bytes);
+        try
+        {
             uiModule->ProcessChatBoxEntry(str);
         }
         finally

@@ -47,7 +47,7 @@ public sealed class SettingsWindow : Window
         TabItem(Tab.General, "General", DrawGeneral);
         TabItem(Tab.AllFeed, "ALL feed", DrawAllFeed);
         TabItem(Tab.Alerts, "Alerts", DrawAlerts);
-        TabItem(Tab.Commands, "Commands", DrawCommands);
+        TabItem(Tab.Commands, "Plugins & commands", DrawCommands);
         TabItem(Tab.Appearance, "Appearance", DrawAppearance);
         TabItem(Tab.People, "People", DrawPeople);
         TabItem(Tab.Spelling, "Spelling", DrawSpelling);
@@ -581,7 +581,8 @@ public sealed class SettingsWindow : Window
 
         var plugins = cat.ByPlugin.ToList();
         Section("Found");
-        ImGui.TextUnformatted($"{cat.PluginCount} plugin commands from {plugins.Count} plugins, and {cat.GameCount} game commands.");
+        ImGui.TextUnformatted($"{cat.PluginCount} plugin commands from {plugins.Count} plugins, {cat.EmoteCount} unlocked emotes " +
+                              $"({cat.LockedEmoteCount} locked ones hidden), and {cat.GameCount} other game commands.");
         ImGui.SameLine();
         if (ImGui.SmallButton("Refresh"))
             cat.Rebuild();
@@ -598,27 +599,94 @@ public sealed class SettingsWindow : Window
             s.Description.Contains(commandFilter, StringComparison.OrdinalIgnoreCase) ||
             s.Aliases.Any(a => a.Contains(commandFilter, StringComparison.OrdinalIgnoreCase));
 
-        Section("Plugin commands");
-        foreach (var group in plugins)
+        Section("Chat channels");
+        foreach (var s in cat.All.Where(x => x.Kind == CommandKind.Chat && Matches(x)))
+            CommandRow(s);
+
+        Section($"Emotes you've unlocked ({cat.EmoteCount})");
+        if (ImGui.TreeNodeEx("Emotes###emotes", commandFilter.Length > 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None))
         {
-            var cmds = group.Where(Matches).OrderBy(s => s.Command, StringComparer.OrdinalIgnoreCase).ToList();
-            if (cmds.Count == 0)
-                continue;
-            if (!ImGui.TreeNodeEx($"{group.Key}  ({cmds.Count})###pl{group.Key}",
-                    commandFilter.Length > 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None))
-                continue;
-            foreach (var s in cmds)
+            foreach (var s in cat.All.Where(x => x.Kind == CommandKind.Emote && Matches(x)).OrderBy(x => x.Command, StringComparer.OrdinalIgnoreCase))
                 CommandRow(s);
             ImGui.TreePop();
+        }
+        if (cat.EmoteCount == 0)
+            ImGui.TextDisabled("(log in to a character to see your emotes)");
+
+        Section($"Your plugins ({cat.Plugins.Count(p => p.Loaded)} running, {cat.Plugins.Count} installed)");
+        ImGui.TextDisabled("What each plugin does, its commands, and buttons to open it.");
+        foreach (var p in cat.Plugins)
+        {
+            var nameHit = commandFilter.Length == 0 ||
+                          p.Name.Contains(commandFilter, StringComparison.OrdinalIgnoreCase) ||
+                          p.Summary.Contains(commandFilter, StringComparison.OrdinalIgnoreCase);
+            var cmds = nameHit ? p.Commands : p.Commands.Where(Matches).ToList();
+            if (!nameHit && cmds.Count == 0)
+                continue;
+
+            ImGui.PushID($"plugin{p.InternalName}");
+            if (!p.Loaded)
+                ImGui.PushStyleColor(ImGuiCol.Text, C.Theme.MutedText);
+            var label = p.Commands.Count > 0 ? $"{p.Name}  ({p.Commands.Count} command{(p.Commands.Count == 1 ? "" : "s")})" : p.Name;
+            if (!p.Loaded) label += "  — not running";
+            var open = ImGui.TreeNodeEx($"{label}###node",
+                commandFilter.Length > 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None);
+            if (!p.Loaded)
+                ImGui.PopStyleColor();
+
+            // One-line summary next to the name, and quick buttons.
+            if (p.Summary.Length > 0)
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(C.Theme.MutedText, p.Summary.Length > 70 ? p.Summary[..70] + "…" : p.Summary);
+            }
+
+            if (open)
+            {
+                ImGui.Indent(8);
+                if (p.Summary.Length > 0)
+                {
+                    ImGui.PushTextWrapPos(0);
+                    ImGui.TextUnformatted(p.Summary);
+                    ImGui.PopTextWrapPos();
+                }
+                var meta = string.Join("  ·  ", new[] { p.Author.Length > 0 ? $"by {p.Author}" : "", p.Version.Length > 0 ? $"v{p.Version}" : "" }
+                                                  .Where(x => x.Length > 0));
+                if (meta.Length > 0)
+                    ImGui.TextDisabled(meta);
+
+                if (p.Loaded && p.Handle != null)
+                {
+                    if (p.HasMainUi && ImGui.SmallButton("Open"))
+                        Try(() => p.Handle.OpenMainUi());
+                    if (p.HasMainUi && p.HasConfigUi) ImGui.SameLine();
+                    if (p.HasConfigUi && ImGui.SmallButton("Settings"))
+                        Try(() => p.Handle.OpenConfigUi());
+                }
+
+                if (cmds.Count == 0)
+                    ImGui.TextDisabled(p.Loaded ? "No slash commands." : "Enable it in /xlplugins to use its commands.");
+                foreach (var s in cmds)
+                    CommandRow(s);
+                ImGui.Unindent(8);
+                ImGui.TreePop();
+            }
+            ImGui.PopID();
         }
 
         Section("Game commands");
         if (ImGui.TreeNodeEx($"Game ({cat.GameCount})###game", commandFilter.Length > 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None))
         {
-            foreach (var s in cat.All.Where(x => x.Source == null && Matches(x)).OrderBy(x => x.Command, StringComparer.OrdinalIgnoreCase))
+            foreach (var s in cat.All.Where(x => x.Kind == CommandKind.Game && Matches(x)).OrderBy(x => x.Command, StringComparer.OrdinalIgnoreCase))
                 CommandRow(s);
             ImGui.TreePop();
         }
+    }
+
+    private static void Try(Action a)
+    {
+        try { a(); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Couldn't open plugin window"); }
     }
 
     private void CommandRow(CommandSuggestion s)
@@ -801,6 +869,7 @@ public sealed class SettingsWindow : Window
         changed |= Color("Emotes", t.EmoteColor, v => t.EmoteColor = v);
         changed |= Color("Other (battle, loot, …)", t.OtherColor, v => t.OtherColor = v);
         changed |= Color("Spelling mistakes", t.SpellError, v => t.SpellError = v);
+        changed |= Color("Auto-translate phrases", t.AutoTranslateColor, v => t.AutoTranslateColor = v);
 
         Section("Channels");
         foreach (var def in Channels.All)

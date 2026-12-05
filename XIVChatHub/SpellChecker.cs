@@ -289,7 +289,8 @@ public sealed partial class SpellChecker
     [GeneratedRegex(@"\p{L}[\p{L}'’]*")]
     private static partial Regex WordRegex();
 
-    // Things never to check: URLs, <placeholders>, and the command word of a "/command".
-    [GeneratedRegex(@"(?:https?://|www\.)\S+|<[^>]*>|(?:^|\s)/\S+")]
+    // Things never to check: URLs, <placeholders>, the command word of a "/command", and
+    // auto-translate phrases (between the game's \uE040 … \uE041 arrows).
+    [GeneratedRegex(@"(?:https?://|www\.)\S+|<[^>]*>|(?:^|\s)/\S+|\uE040[^\uE041]*\uE041")]
     private static partial Regex SkipRegex();
 }

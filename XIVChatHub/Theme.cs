@@ -34,6 +34,9 @@ public class Theme
     public Vector4 OtherColor { get; set; }
     public Vector4 SpellError { get; set; }
 
+    /// <summary>Colour for auto-translate phrases in chat (the game shows them in green).</summary>
+    public Vector4 AutoTranslateColor { get; set; } = new(0.55f, 0.92f, 0.55f, 1f);
+
     // Text style
     /// <summary>Draw an outline around all chat text (names, messages, timestamps, the channel bar…).</summary>
     public bool OutlineText { get; set; }

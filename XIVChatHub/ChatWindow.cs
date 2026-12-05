@@ -84,6 +84,35 @@ public sealed unsafe class ChatWindow : Window
         Config.Save();
     }
 
+    /// <summary>True while the message box has keyboard focus (as of the last frame).</summary>
+    public bool IsTyping { get; private set; }
+
+    /// <summary>
+    /// Puts something from the Command Guide into the message box. A command replaces any command
+    /// already at the start ("hello" → "/p hello"); a text tag like &lt;t&gt; is added at the end.
+    /// </summary>
+    public void InsertText(string text, bool isCommand)
+    {
+        if (isCommand)
+        {
+            var rest = input;
+            if (rest.StartsWith('/'))
+            {
+                var space = rest.IndexOf(' ');
+                rest = space < 0 ? "" : rest[(space + 1)..];
+            }
+            input = text + " " + rest.TrimStart();
+        }
+        else
+        {
+            input = input.Length == 0 || input.EndsWith(' ') ? input + text : input + " " + text;
+        }
+
+        dismissedQuery = input; // don't pop the suggestion list over it
+        IsOpen = true;
+        refocusInput = true;
+    }
+
     /// <summary>Called when the game tried to open its own chat box: type here instead.</summary>
     public void TakeOverInput(string typed)
     {
@@ -307,10 +336,12 @@ public sealed unsafe class ChatWindow : Window
 
     private int FooterColumns => Math.Max(1, (int)((RailWidth - 12f + FooterGap) / (FooterIcon + FooterGap)));
 
+    private const float GuideRowHeight = 30f;
+
     private float FooterHeight()
     {
         var rows = (int)Math.Ceiling(FooterButtons / (float)Math.Min(FooterButtons, FooterColumns));
-        return rows * FooterIcon + (rows - 1) * FooterGap + 16f;
+        return GuideRowHeight + 8f + rows * FooterIcon + (rows - 1) * FooterGap + 16f;
     }
 
     /// <summary>Move · Lock · Settings · Close, anchored to the bottom-left of the window.</summary>
@@ -321,9 +352,12 @@ public sealed unsafe class ChatWindow : Window
         dl.AddRectFilled(p, p + new Vector2(RailWidth, height), U32(T.HeaderBackground with { W = 1f }));
         dl.AddLine(p, p + new Vector2(RailWidth, 0), U32(T.Divider), 1f);
 
+        // Command Guide: every command and text tag, by category.
+        DrawGuideButton(p + new Vector2(6f, 8f), new Vector2(RailWidth - 12f, GuideRowHeight));
+
         var cols = Math.Min(FooterButtons, FooterColumns);
         var rowW = cols * FooterIcon + (cols - 1) * FooterGap;
-        var origin = p + new Vector2((RailWidth - rowW) / 2f, 8f);
+        var origin = p + new Vector2((RailWidth - rowW) / 2f, 8f + GuideRowHeight + 8f);
 
         Vector2 Slot(int i) => origin + new Vector2(i % cols * (FooterIcon + FooterGap), i / cols * (FooterIcon + FooterGap));
 
@@ -360,6 +394,43 @@ public sealed unsafe class ChatWindow : Window
             IsOpen = false;
 
         ImGui.SetCursorScreenPos(p + new Vector2(0, height));
+    }
+
+    private void DrawGuideButton(Vector2 pos, Vector2 size)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        ImGui.SetCursorScreenPos(pos);
+        var clicked = ImGui.InvisibleButton("##guide", size);
+        var hovered = ImGui.IsItemHovered();
+        var open = plugin.GuideWindow.IsOpen;
+
+        var fill = open ? T.ActionButton : hovered ? T.ButtonIdle with { W = 1f } : T.ButtonIdle with { W = T.ButtonIdle.W * 0.6f };
+        dl.AddRectFilled(pos, pos + size, U32(fill), 6f);
+        var col = open ? ReadableOn(T.ActionButton) : hovered ? T.HeaderText : T.ActionButton;
+
+        var label = WideRail ? "Command Guide" : "Guide";
+        string icon;
+        Vector2 iconSize;
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+        {
+            icon = FontAwesomeIcon.BookOpen.ToIconString();
+            iconSize = ImGui.CalcTextSize(icon);
+        }
+        var labelSize = ImGui.CalcTextSize(label);
+        var showLabel = iconSize.X + 6f + labelSize.X <= size.X - 8f;
+        var total = showLabel ? iconSize.X + 6f + labelSize.X : iconSize.X;
+        var x = pos.X + (size.X - total) / 2f;
+
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+            Txt(dl, new Vector2(x, pos.Y + (size.Y - iconSize.Y) / 2f), col, icon);
+        if (showLabel)
+            Txt(dl, new Vector2(x + iconSize.X + 6f, pos.Y + (size.Y - labelSize.Y) / 2f), col, label);
+
+        if (hovered)
+            ImGui.SetTooltip("Command Guide: every chat command, emote, plugin command and text tag (<t>, <flag>…), " +
+                             "with how to use them. Click one to put it in your message box.");
+        if (clicked)
+            plugin.GuideWindow.Toggle();
     }
 
     private readonly record struct FooterResult(bool Clicked, bool Active);
@@ -944,7 +1015,9 @@ public sealed unsafe class ChatWindow : Window
         color = Chat(color);
         var rule = e.Alert.Rule;
         var words = rule != null && rule.Highlight != HighlightStyle.MessageOnly && e.Alert.Hits.Count > 0;
-        var custom = T.OutlineText || words; // our own renderer (outline and/or word highlights)
+        var hasAt = e.Text.IndexOf(AutoTranslate.Open) >= 0;
+        // Our own renderer handles outlines, alert word highlights and auto-translate colouring.
+        var custom = T.OutlineText || words || hasAt;
 
         if (rule == null && !custom)
         {
@@ -983,44 +1056,52 @@ public sealed unsafe class ChatWindow : Window
         }
     }
 
-    /// <summary>Splits text into (piece, highlighted) runs, breaking at spaces so lines can wrap.</summary>
-    private static IEnumerable<(string Piece, bool Hit)> Pieces(string text, List<AlertHit> hits)
-    {
-        var pos = 0;
-        foreach (var run in Runs())
-        {
-            // Break each run into words and spaces.
-            var i = 0;
-            while (i < run.Text.Length)
-            {
-                var space = char.IsWhiteSpace(run.Text[i]);
-                var j = i;
-                while (j < run.Text.Length && char.IsWhiteSpace(run.Text[j]) == space) j++;
-                yield return (run.Text[i..j], run.Hit && !space);
-                i = j;
-            }
-        }
+    // Piece kinds for the word renderer.
+    private const byte KindNormal = 0, KindAlert = 1, KindAutoTranslate = 2;
 
-        IEnumerable<(string Text, bool Hit)> Runs()
+    /// <summary>What each character is: normal, part of an alert match, or inside an auto-translate phrase.</summary>
+    private static byte[] Kinds(string text, List<AlertHit> hits)
+    {
+        var kinds = new byte[text.Length];
+        // Auto-translate phrases sit between the game's arrows.
+        for (var i = 0; i < text.Length; i++)
         {
-            foreach (var h in hits)
-            {
-                if (h.Start > pos) yield return (text[pos..h.Start], false);
-                var end = Math.Min(text.Length, h.Start + h.Length);
-                if (end > h.Start) yield return (text[h.Start..end], true);
-                pos = Math.Max(pos, end);
-            }
-            if (pos < text.Length) yield return (text[pos..], false);
+            if (text[i] != AutoTranslate.Open) continue;
+            var close = text.IndexOf(AutoTranslate.Close, i + 1);
+            var end = close < 0 ? text.Length - 1 : close;
+            for (var k = i; k <= end; k++) kinds[k] = KindAutoTranslate;
+            i = end;
+        }
+        // Alert matches win.
+        foreach (var h in hits)
+            for (var k = h.Start; k < Math.Min(text.Length, h.Start + h.Length); k++)
+                kinds[k] = KindAlert;
+        return kinds;
+    }
+
+    /// <summary>Splits text into pieces (words and spaces, each with one kind) so lines can wrap.</summary>
+    private static IEnumerable<(string Piece, byte Kind)> Pieces(string text, List<AlertHit> hits)
+    {
+        var kinds = Kinds(text, hits);
+        var i = 0;
+        while (i < text.Length)
+        {
+            var space = char.IsWhiteSpace(text[i]);
+            var kind = kinds[i];
+            var j = i;
+            while (j < text.Length && char.IsWhiteSpace(text[j]) == space && kinds[j] == kind) j++;
+            yield return (text[i..j], space && kind == KindAlert ? KindNormal : kind);
+            i = j;
         }
     }
 
     /// <summary>Lays out pieces into lines no wider than <paramref name="width"/>.</summary>
-    private static List<(string Piece, bool Hit, float X, int Line)> Layout(string text, List<AlertHit> hits, float width)
+    private static List<(string Piece, byte Kind, float X, int Line)> Layout(string text, List<AlertHit> hits, float width)
     {
-        var placed = new List<(string, bool, float, int)>();
+        var placed = new List<(string, byte, float, int)>();
         float x = 0;
         var line = 0;
-        foreach (var (piece, hit) in Pieces(text, hits))
+        foreach (var (piece, kind) in Pieces(text, hits))
         {
             var isSpace = piece.Length > 0 && char.IsWhiteSpace(piece[0]);
             var w = ImGui.CalcTextSize(piece, false, -1f).X;
@@ -1030,13 +1111,16 @@ public sealed unsafe class ChatWindow : Window
                 line++;
                 x = 0;
             }
-            placed.Add((piece, hit, x, line));
+            placed.Add((piece, kind, x, line));
             x += w;
         }
         return placed;
     }
 
-    /// <summary>Wrapped text drawn word by word: outline and alert word highlights. Skips drawing when off screen.</summary>
+    /// <summary>
+    /// Wrapped text drawn word by word: outline, alert word highlights and auto-translate colour.
+    /// Skips drawing when off screen.
+    /// </summary>
     private void DrawRichText(string text, Vector4 color, List<AlertHit> hits, Vector4 hitColor, float width)
     {
         var dl = ImGui.GetWindowDrawList();
@@ -1047,18 +1131,25 @@ public sealed unsafe class ChatWindow : Window
 
         if (ImGui.IsRectVisible(origin, origin + size))
         {
-            foreach (var (piece, hit, x, line) in layout.Items)
+            foreach (var (piece, kind, x, line) in layout.Items)
             {
+                if (piece.Length == 0 || (char.IsWhiteSpace(piece[0]) && kind != KindAutoTranslate))
+                    continue;
                 var p = origin + new Vector2(x, line * lineH);
-                if (hit)
+                switch (kind)
                 {
-                    var psz = ImGui.CalcTextSize(piece, false, -1f);
-                    dl.AddRectFilled(p - new Vector2(2, 0), p + psz + new Vector2(2, 0), U32(hitColor with { W = 0.30f }), 3f);
-                    Txt(dl, p, hitColor, piece);
-                }
-                else if (piece.Length > 0 && !char.IsWhiteSpace(piece[0]))
-                {
-                    Txt(dl, p, color, piece);
+                    case KindAlert:
+                        var psz = ImGui.CalcTextSize(piece, false, -1f);
+                        dl.AddRectFilled(p - new Vector2(2, 0), p + psz + new Vector2(2, 0), U32(hitColor with { W = 0.30f }), 3f);
+                        Txt(dl, p, hitColor, piece);
+                        break;
+                    case KindAutoTranslate:
+                        if (!char.IsWhiteSpace(piece[0]))
+                            Txt(dl, p, T.AutoTranslateColor, piece);
+                        break;
+                    default:
+                        Txt(dl, p, color, piece);
+                        break;
                 }
             }
         }
@@ -1109,7 +1200,7 @@ public sealed unsafe class ChatWindow : Window
         public float Width;
         public float FontSize;
         public int HitsKey;
-        public List<(string Piece, bool Hit, float X, int Line)> Items = [];
+        public List<(string Piece, byte Kind, float X, int Line)> Items = [];
         public int Lines;
     }
 
@@ -1252,7 +1343,8 @@ public sealed unsafe class ChatWindow : Window
         ImGui.PushStyleColor(ImGuiCol.TextDisabled, T.MutedText);
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 8f);
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, framePadding);
-        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - 16);
+        var atButtonW = ImGui.GetFrameHeight() + 8f;
+        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - 16 - atButtonW - 6);
 
         if (refocusInput)
         {
@@ -1268,16 +1360,32 @@ public sealed unsafe class ChatWindow : Window
             ImGuiInputTextFlags.CallbackCompletion | ImGuiInputTextFlags.CallbackHistory,
             inputCallback);
         var inputActive = ImGui.IsItemActive();
+        IsTyping = inputActive;
         var inputMin = ImGui.GetItemRectMin();
         var inputMax = ImGui.GetItemRectMax();
 
         DrawSpellCheck(framePadding);
+
+        // Auto-translate button at the end of the message box (Tab does the same).
+        ImGui.SameLine(0, 6);
+        ImGui.PushStyleColor(ImGuiCol.Button, T.InputBackground);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, T.ButtonIdle with { W = 1f });
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, T.ActionButton);
+        bool atClicked;
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+            atClicked = ImGui.Button(FontAwesomeIcon.Language.ToIconString() + "##at", new Vector2(atButtonW, inputMax.Y - inputMin.Y));
+        ImGui.PopStyleColor(3);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Auto-translate (Tab): phrases everyone sees in their own language");
+        if (atClicked)
+            openAtPicker = true;
 
         ImGui.PopStyleVar(2);
         ImGui.PopStyleColor(3);
 
         DrawSpellMenu();
         DrawSuggestions(inputActive, inputMin, inputMax);
+        DrawAutoTranslatePicker(inputMin, inputMax);
 
         if (!submitted)
             return;
@@ -1315,6 +1423,123 @@ public sealed unsafe class ChatWindow : Window
         }
 
         plugin.Send(outgoing);
+    }
+
+    // ------------------------------------------------------------------ auto-translate picker
+
+    private bool openAtPicker;
+    private string atSearch = "";
+    private int atCategory;
+    private bool atFocusSearch;
+
+    /// <summary>
+    /// The game's Tab menu: categories on the left (Greetings, Questions…), phrases on the right,
+    /// and a search box. Clicking a phrase adds it to your message as real auto-translate.
+    /// </summary>
+    private void DrawAutoTranslatePicker(Vector2 inputMin, Vector2 inputMax)
+    {
+        if (openAtPicker)
+        {
+            openAtPicker = false;
+            atSearch = "";
+            atFocusSearch = true;
+            AutoTranslate.LoadInBackground();
+            ImGui.OpenPopup("##atpicker");
+        }
+
+        var size = new Vector2(MathF.Min(560f, MathF.Max(380f, inputMax.X - inputMin.X)), 340f);
+        var top = inputMin.Y - size.Y - 6;
+        if (top < ImGui.GetMainViewport().Pos.Y) top = inputMax.Y + 6;
+        ImGui.SetNextWindowPos(new Vector2(inputMax.X - size.X, top), ImGuiCond.Appearing);
+        ImGui.SetNextWindowSize(size, ImGuiCond.Appearing);
+
+        if (!ImGui.BeginPopup("##atpicker"))
+            return;
+
+        ImGui.TextColored(T.AutoTranslateColor, "Auto-translate");
+        ImGui.SameLine();
+        ImGui.TextDisabled("· everyone sees these in their own language");
+
+        if (!AutoTranslate.IsLoaded)
+        {
+            ImGui.TextDisabled("Loading phrases…");
+            ImGui.EndPopup();
+            return;
+        }
+
+        if (atFocusSearch)
+        {
+            ImGui.SetKeyboardFocusHere();
+            atFocusSearch = false;
+        }
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##atsearch", "Search all phrases (e.g. hello, thank, tank)…", ref atSearch, 60);
+
+        AutoTranslatePhrase? chosen = null;
+        var listH = ImGui.GetContentRegionAvail().Y;
+
+        if (atSearch.Trim().Length > 0)
+        {
+            if (ImGui.BeginChild("##atresults", new Vector2(0, listH), true))
+            {
+                var results = AutoTranslate.Search(atSearch);
+                if (results.Count == 0)
+                    ImGui.TextDisabled("No phrases match.");
+                foreach (var p in results)
+                {
+                    ImGui.PushID($"{p.Group}:{p.Key}");
+                    if (ImGui.Selectable($"{p.Text}##r"))
+                        chosen = p;
+                    ImGui.SameLine();
+                    ImGui.TextDisabled(p.Category);
+                    ImGui.PopID();
+                }
+            }
+            ImGui.EndChild();
+        }
+        else
+        {
+            var cats = AutoTranslate.Categories;
+            atCategory = Math.Clamp(atCategory, 0, Math.Max(0, cats.Count - 1));
+            var leftW = MathF.Min(190f, ImGui.GetContentRegionAvail().X * 0.42f);
+
+            if (ImGui.BeginChild("##atcats", new Vector2(leftW, listH), true))
+            {
+                for (var i = 0; i < cats.Count; i++)
+                {
+                    if (ImGui.Selectable($"{i + 1}: {cats[i].Title}##c{i}", i == atCategory))
+                        atCategory = i;
+                }
+            }
+            ImGui.EndChild();
+            ImGui.SameLine();
+            if (ImGui.BeginChild("##atphrases", new Vector2(0, listH), true))
+            {
+                if (cats.Count > 0)
+                {
+                    var cat = cats[atCategory];
+                    ImGui.TextDisabled($"{cat.Title}  ({atCategory + 1}/{cats.Count})");
+                    for (var i = 0; i < cat.Phrases.Count; i++)
+                    {
+                        var p = cat.Phrases[i];
+                        if (ImGui.Selectable($"{p.Text}##p{i}"))
+                            chosen = p;
+                    }
+                }
+            }
+            ImGui.EndChild();
+        }
+
+        if (chosen != null)
+        {
+            var marked = AutoTranslate.Marked(chosen);
+            input = input.Length == 0 || input.EndsWith(' ') ? input + marked + " " : input + " " + marked + " ";
+            dismissedQuery = input;
+            ImGui.CloseCurrentPopup();
+            refocusInput = true;
+        }
+
+        ImGui.EndPopup();
     }
 
     // ------------------------------------------------------------------ slash-command autocomplete
@@ -1377,6 +1602,11 @@ public sealed unsafe class ChatWindow : Window
                 }
                 break;
 
+            case ImGuiInputTextFlags.CallbackCompletion when suggestions.Count == 0:
+                // Tab with no command list showing: open auto-translate, like the game's chat box.
+                openAtPicker = true;
+                break;
+
             case ImGuiInputTextFlags.CallbackCompletion when suggestions.Count > 0:
                 MoveSuggestion(ImGui.GetIO().KeyShift ? -1 : 1);
                 break;
@@ -1400,6 +1630,18 @@ public sealed unsafe class ChatWindow : Window
         if (suggestions.Count == 0 || !(inputActive || suggestionsHovered))
         {
             suggestionsHovered = false;
+            // Typing a command that matches nothing: say so, so it's clear the list is working.
+            if (inputActive && Config.CommandAutocomplete && input.StartsWith('/') && !input.Contains(' ') &&
+                input != dismissedQuery && input.Length > 1)
+            {
+                var msg = $"No commands match {input}";
+                var sz = ImGui.CalcTextSize(msg) + new Vector2(20, 12);
+                var tl0 = new Vector2(inputMin.X, inputMin.Y - sz.Y - 6);
+                var fdl = ImGui.GetForegroundDrawList();
+                fdl.AddRectFilled(tl0, tl0 + sz, U32(T.HeaderBackground with { W = 0.98f }), 6f);
+                fdl.AddRect(tl0, tl0 + sz, U32(T.Divider), 6f, ImDrawFlags.None, 1f);
+                Txt(fdl, tl0 + new Vector2(10, 6), T.MutedText, msg);
+            }
             return;
         }
 
