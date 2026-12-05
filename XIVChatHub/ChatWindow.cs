@@ -1942,6 +1942,15 @@ public sealed unsafe class ChatWindow : Window
             return;
         }
 
+        // "/s", "/fc", "/p"… on their own switch channel, like the game's chat box.
+        if (CommandChannels.TryGetValue(text, out var switchTo))
+        {
+            SwitchChannel(switchTo, view);
+            ClearPost();
+            input = "";
+            return;
+        }
+
         plan = PlanSend(text, def, thread, pad);
         if (plan is not { } p)
         {
@@ -2879,6 +2888,49 @@ public sealed unsafe class ChatWindow : Window
             d[$"/cwl{i}"] = d[$"/cwlinkshell{i}"] = ChannelId.Cwls1 + (i - 1);
         }
         return d;
+    }
+
+    /// <summary>
+    /// A bare channel command was entered. In ALL this changes the game's active channel (what ALL
+    /// sends to); anywhere else it opens that channel's own view.
+    /// </summary>
+    private void SwitchChannel(ChannelId ch, ViewKey view)
+    {
+        if (view.Channel != ChannelId.General)
+        {
+            Store.Select(ViewKey.Of(ch));
+            return;
+        }
+
+        int chatType = ch switch
+        {
+            ChannelId.Say => 1,
+            ChannelId.Party => 2,
+            ChannelId.Alliance => 3,
+            ChannelId.Yell => 4,
+            ChannelId.Shout => 5,
+            ChannelId.FreeCompany => 6,
+            ChannelId.PvPTeam => 7,
+            ChannelId.Novice => 8,
+            >= ChannelId.Cwls1 and <= ChannelId.Cwls8 => 9 + (ch - ChannelId.Cwls1),
+            >= ChannelId.Ls1 and <= ChannelId.Ls8 => 19 + (ch - ChannelId.Ls1),
+            _ => -1,
+        };
+        if (chatType < 0)
+            return;
+        uint lsIndex = ch switch
+        {
+            >= ChannelId.Cwls1 and <= ChannelId.Cwls8 => (uint)(ch - ChannelId.Cwls1),
+            >= ChannelId.Ls1 and <= ChannelId.Ls8 => (uint)(ch - ChannelId.Ls1),
+            _ => 0u,
+        };
+
+        Plugin.Framework.RunOnFrameworkThread(() =>
+        {
+            var shell = FFXIVClientStructs.FFXIV.Client.UI.Shell.RaptureShellModule.Instance();
+            if (shell != null)
+                shell->ChangeChatChannel(chatType, lsIndex, null, true);
+        });
     }
 
     /// <summary>Colour for the text being typed: the channel it's headed to.</summary>
