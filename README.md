@@ -28,6 +28,9 @@ XIVChatHub is a chat window laid out like Discord:
   button with their initials. When a new tell comes in, the button **pulses orange/red and
   shakes**. It shakes again every 5 seconds until you open it. You also get a red badge, the
   `<se>` sound of your choice, and the window opens if it was closed.
+- **Reorder whispers:** drag a whisper button onto another to take its place, or right-click →
+  Move (up, down, to the top, to the bottom). New conversations always appear at the bottom.
+  Pinned conversations remember their order after a restart.
 - **Typing goes to the selected channel.** In #party, "hi" sends `/p hi`. In a whisper tab it
   sends `/tell Name@World hi`. In General it goes to whatever channel the game currently has
   active. Anything starting with `/` is sent exactly as typed, so emotes, `/gs`, macros and so on

@@ -282,7 +282,7 @@ public sealed unsafe class ChatWindow : Window
                 var accent = pc is { ColorWhisperButton: true } ? pc.Color : T.TellColor;
                 var dmMuted = Config.IsWhisperMuted(t.Key);
                 var r = RailButton($"dm{t.Key}", WhisperLabel(t), dmMuted ? $"{tooltip} (muted)" : tooltip, accent,
-                    selected, t.Unread, alert, t.AlertTick, dmMuted);
+                    selected, t.Unread, alert, t.AlertTick, dmMuted, dragKey: t.Key);
 
                 if (r.Clicked)
                     Store.Select(view);
@@ -293,6 +293,17 @@ public sealed unsafe class ChatWindow : Window
                     var pinned = IsWhisperPinned(t.Key);
                     if (ImGui.MenuItem(pinned ? "Unpin" : "Pin (keep after restart)"))
                         TogglePin(t.Key);
+                    var idx = Store.WhisperOrder.IndexOf(t);
+                    var last = Store.WhisperOrder.Count - 1;
+                    if (ImGui.BeginMenu("Move", last > 0))
+                    {
+                        if (ImGui.MenuItem("Up", "", false, idx > 0)) Store.MoveThread(t.Key, idx - 1);
+                        if (ImGui.MenuItem("Down", "", false, idx < last)) Store.MoveThread(t.Key, idx + 1);
+                        if (ImGui.MenuItem("To the top", "", false, idx > 0)) Store.MoveThread(t.Key, 0);
+                        if (ImGui.MenuItem("To the bottom", "", false, idx < last)) Store.MoveThread(t.Key, last);
+                        ImGui.TextDisabled("Tip: you can also drag buttons.");
+                        ImGui.EndMenu();
+                    }
                     if (ImGui.MenuItem(dmMuted ? "Unmute notifications" : "Mute notifications"))
                     {
                         if (dmMuted) Config.MutedWhispers.Remove(t.Key.ToLowerInvariant());
@@ -315,6 +326,17 @@ public sealed unsafe class ChatWindow : Window
                     ImGui.EndPopup();
                 }
             }
+
+            // A whisper button was dropped on another: take its place.
+            if (pendingMove is { } move)
+            {
+                pendingMove = null;
+                var target = Store.Thread(move.To);
+                if (target != null)
+                    Store.MoveThread(move.From, Store.WhisperOrder.IndexOf(target));
+            }
+            if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                draggingWhisper = null;
 
             RailSeparator();
 
@@ -481,13 +503,37 @@ public sealed unsafe class ChatWindow : Window
 
     private readonly record struct RailResult(bool Clicked, bool RightClicked);
 
+    // Whisper drag-to-reorder.
+    private string? draggingWhisper;
+    private (string From, string To)? pendingMove;
+
+    /// <summary>Lets a whisper button be dragged, and accept another dropped on it.</summary>
+    private void WhisperDragDrop(string key, string label)
+    {
+        if (ImGui.BeginDragDropSource(ImGuiDragDropFlags.None))
+        {
+            ImGui.SetDragDropPayload("XCH_WHISPER", ReadOnlySpan<byte>.Empty, ImGuiCond.None);
+            draggingWhisper = key;
+            ImGui.TextUnformatted($"Move {label}");
+            ImGui.EndDragDropSource();
+        }
+
+        if (ImGui.BeginDragDropTarget())
+        {
+            var payload = ImGui.AcceptDragDropPayload("XCH_WHISPER", ImGuiDragDropFlags.None);
+            if (payload.Handle != null && draggingWhisper != null && draggingWhisper != key)
+                pendingMove = (draggingWhisper, key);
+            ImGui.EndDragDropTarget();
+        }
+    }
+
     /// <summary>
     /// One button on the channel bar. Narrow bar: a Discord-server-style icon (circle that turns
     /// into a rounded square). Wide bar: a full-width row with the name, like Discord's channel list.
     /// </summary>
     private RailResult RailButton(string id, string label, string tooltip, Vector4 accent,
                                   bool selected, int unread, bool alert, long alertTick, bool muted = false,
-                                  int mentions = 0)
+                                  int mentions = 0, string? dragKey = null)
     {
         var dl = ImGui.GetWindowDrawList();
         var start = ImGui.GetCursorScreenPos();
@@ -500,6 +546,8 @@ public sealed unsafe class ChatWindow : Window
         var hovered = ImGui.IsItemHovered();
         var clicked = ImGui.IsItemClicked(ImGuiMouseButton.Left);
         var rightClicked = ImGui.IsItemClicked(ImGuiMouseButton.Right);
+        if (dragKey != null)
+            WhisperDragDrop(dragKey, label);
 
         // Shake: big wobble when the tell lands, then a nudge every few seconds until you look.
         var shake = 0f;

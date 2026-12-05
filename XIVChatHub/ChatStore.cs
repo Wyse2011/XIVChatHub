@@ -183,6 +183,34 @@ public sealed class ChatStore
         }
     }
 
+    /// <summary>Moves a whisper button to a new position in the stack.</summary>
+    public void MoveThread(string key, int newIndex)
+    {
+        lock (Lock)
+        {
+            if (!whispers.TryGetValue(key, out var t))
+                return;
+            var old = WhisperOrder.IndexOf(t);
+            if (old < 0)
+                return;
+            WhisperOrder.RemoveAt(old);
+            WhisperOrder.Insert(Math.Clamp(newIndex, 0, WhisperOrder.Count), t);
+            SyncPinnedOrder();
+        }
+    }
+
+    /// <summary>Saves pinned conversations in their on-screen order, so it survives restarts.</summary>
+    private void SyncPinnedOrder()
+    {
+        var pinned = new HashSet<string>(config.PinnedWhispers, StringComparer.OrdinalIgnoreCase);
+        var ordered = WhisperOrder.Where(t => pinned.Contains(t.Key)).Select(t => t.Key).ToList();
+        if (!ordered.SequenceEqual(config.PinnedWhispers, StringComparer.OrdinalIgnoreCase))
+        {
+            config.PinnedWhispers = ordered;
+            config.Save();
+        }
+    }
+
     public void CloseThread(string key)
     {
         lock (Lock)
