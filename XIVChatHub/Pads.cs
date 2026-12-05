@@ -117,6 +117,16 @@ public sealed class PadManager
 
     public void MarkRead(int id) => State(id).Unread = 0;
 
+    /// <summary>You, as a pad member: "First Last@HomeWorld" (null when not logged in).</summary>
+    public static string? Me()
+    {
+        var name = Plugin.PlayerState.CharacterName;
+        if (string.IsNullOrEmpty(name))
+            return null;
+        var world = Plugin.PlayerState.HomeWorld.ValueNullable?.Name.ExtractText();
+        return string.IsNullOrEmpty(world) ? name : $"{name}@{world}";
+    }
+
     // ------------------------------------------------------------------ targets
 
     /// <summary>Your current target, if it's a player: ("First Last", "World").</summary>
@@ -148,7 +158,9 @@ public sealed class PadManager
         if (Channels.IsTell(e.Type) && e.Outgoing)
             return pad.IncludeMyLines && IsMember(pad, e.Target, e.TargetWorld);
         if (e.FromSelf)
-            return pad.IncludeMyLines && (pad.People.Count > 0 || pad.FollowTarget);
+            // You're shown if "My lines" is on, or if you've added yourself (+ Me).
+            return (pad.IncludeMyLines && (pad.People.Count > 0 || pad.FollowTarget)) ||
+                   IsMember(pad, e.Sender, e.SenderWorld);
         return IsMember(pad, e.Sender, e.SenderWorld);
     }
 

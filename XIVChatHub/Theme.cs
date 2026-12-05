@@ -212,6 +212,9 @@ public class PlayerColor
     /// and the message text stays the theme's tell colour.
     /// </summary>
     public bool ColorTellText { get; set; }
+    /// <summary>Give their name (and coloured text) its own outline, even if outlines are off globally.</summary>
+    public bool Outline { get; set; }
+    public Vector4 OutlineColor { get; set; } = new(0f, 0f, 0f, 1f);
     /// <summary>Use this colour for their whisper button too.</summary>
     public bool ColorWhisperButton { get; set; } = true;
 }

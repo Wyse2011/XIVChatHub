@@ -104,6 +104,9 @@ public class Configuration : IPluginConfiguration
     /// <summary>Typing text takes the colour of the channel it'll be sent to.</summary>
     public bool ColorInputByChannel { get; set; } = true;
 
+    /// <summary>Channel header size in pixels. 0 = automatic (a bit bigger than the chat text).</summary>
+    public float HeaderSizePx { get; set; } = 0f;
+
     /// <summary>Message text size in pixels. 0 = Dalamud's default size.</summary>
     public float TextSizePx { get; set; } = 0f;
 

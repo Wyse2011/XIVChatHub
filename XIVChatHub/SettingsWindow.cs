@@ -733,7 +733,17 @@ public sealed class SettingsWindow : Window
         if (ImGui.Button("Larger")) { C.TextSizePx = Math.Min(TextFont.MaxSize, size + 1); C.Save(); }
         ImGui.SameLine();
         if (ImGui.Button("Default##size")) { C.TextSizePx = 0; C.Save(); }
-        ImGui.TextDisabled("Applies to messages, the header and the message box.");
+        ImGui.TextDisabled("Applies to messages and the message box.");
+
+        var hs = HeaderFont.Resolve(C.HeaderSizePx, TextFont.Resolve(C.TextSizePx));
+        ImGui.SetNextItemWidth(220);
+        if (ImGui.SliderFloat("##headersize", ref hs, 12f, 48f, "Header: %.0f px (bold)"))
+            C.HeaderSizePx = MathF.Round(hs);
+        if (ImGui.IsItemDeactivatedAfterEdit())
+            C.Save();
+        ImGui.SameLine();
+        if (ImGui.Button("Auto##header")) { C.HeaderSizePx = 0; C.Save(); }
+        ImGui.TextDisabled("The channel name at the top of the chat. Auto keeps it a bit bigger than your text.");
 
         Section("Text style");
         {
@@ -929,12 +939,13 @@ public sealed class SettingsWindow : Window
             return;
         }
 
-        if (!ImGui.BeginTable("##people", 7, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingFixedFit))
+        if (!ImGui.BeginTable("##people", 8, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingFixedFit))
             return;
 
         ImGui.TableSetupColumn("Colour");
         ImGui.TableSetupColumn("Name", ImGuiTableColumnFlags.WidthStretch);
         ImGui.TableSetupColumn("World");
+        ImGui.TableSetupColumn("Outline");
         ImGui.TableSetupColumn("Tell text");
         ImGui.TableSetupColumn("Messages");
         ImGui.TableSetupColumn("Whisper btn");
@@ -963,6 +974,18 @@ public sealed class SettingsWindow : Window
 
             ImGui.TableNextColumn();
             ImGui.TextDisabled(string.IsNullOrEmpty(p.World) ? "any" : p.World);
+
+            ImGui.TableNextColumn();
+            var ol = p.Outline;
+            if (ImGui.Checkbox("##o", ref ol)) { p.Outline = ol; changed = true; }
+            if (p.Outline)
+            {
+                ImGui.SameLine();
+                var oc = p.OutlineColor;
+                if (ImGui.ColorEdit4("##oc", ref oc, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoAlpha))
+                    p.OutlineColor = oc;
+                changed |= ImGui.IsItemDeactivatedAfterEdit();
+            }
 
             ImGui.TableNextColumn();
             var tl = p.ColorTellText;

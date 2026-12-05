@@ -900,26 +900,48 @@ public sealed unsafe class ChatWindow : Window
 
     private void DrawHeader(ViewKey view, WhisperThread? thread)
     {
-        var headerHeight = MathF.Max(40f, ImGui.GetTextLineHeight() + 20f);
+        // Bold, larger title so it's obvious where you're typing.
+        plugin.HeaderFont.Ensure(HeaderFont.Resolve(Config.HeaderSizePx, TextFont.Resolve(Config.TextSizePx)));
+        float titleH;
+        using (plugin.HeaderFont.Push())
+            titleH = ImGui.GetTextLineHeight();
+        var normalH = ImGui.GetTextLineHeight();
+        var headerHeight = MathF.Max(44f, titleH + 18f);
+
         var dl = ImGui.GetWindowDrawList();
         var p = ImGui.GetCursorScreenPos();
         var w = ImGui.GetContentRegionAvail().X;
         dl.AddRectFilled(p, p + new Vector2(w, headerHeight), U32(T.HeaderBackground));
         dl.AddLine(p + new Vector2(0, headerHeight), p + new Vector2(w, headerHeight), U32(T.Divider), 1f);
 
-        ImGui.SetCursorScreenPos(p + new Vector2(16, (headerHeight - ImGui.GetTextLineHeight()) / 2f));
+        var titleY = p.Y + (headerHeight - titleH) / 2f;
+        var subY = p.Y + (headerHeight - normalH) / 2f;
+        ImGui.SetCursorScreenPos(new Vector2(p.X + 16, titleY));
+
+        // Big bold part.
+        void Title(Vector4 col, string text, bool exact = false, PlayerColor? person = null)
+        {
+            ImGui.SetCursorScreenPos(new Vector2(ImGui.GetCursorScreenPos().X, titleY));
+            using (plugin.HeaderFont.Push())
+                WithOutline(person, () => Label(col, text, exact));
+        }
+
+        // Normal-size part, centred vertically next to the title.
+        void Sub(Vector4 col, string text, float gap)
+        {
+            ImGui.SameLine(0, gap);
+            ImGui.SetCursorScreenPos(new Vector2(ImGui.GetCursorScreenPos().X, subY));
+            Label(col, text);
+        }
 
         if (thread != null)
         {
             var pc = Config.FindPlayerColor(thread.Name, thread.World);
-            Label(T.MutedText, "@");
+            Title(T.TellColor, "@");
             ImGui.SameLine(0, 6);
-            Label(pc?.Color ?? T.TellColor, thread.Name, exact: pc != null);
+            Title(pc?.Color ?? T.TellColor, thread.Name, exact: pc != null, person: pc);
             if (!string.IsNullOrEmpty(thread.World))
-            {
-                ImGui.SameLine(0, 8);
-                Label(T.MutedText, thread.World);
-            }
+                Sub(T.MutedText, thread.World, 10);
 
             // Right-aligned actions.
             var pinLabel = IsWhisperPinned(thread.Key) ? "Unpin" : "Pin";
@@ -933,24 +955,21 @@ public sealed unsafe class ChatWindow : Window
         }
         else if (currentPad is { } pad)
         {
-            Label(T.MutedText, "Pad");
-            ImGui.SameLine(0, 6);
-            Label(pad.Color, pad.Name, exact: true);
-            ImGui.SameLine(0, 12);
+            Title(pad.Color, pad.Name, exact: true);
             var who = pad.People.Count == 1 ? "1 person" : $"{pad.People.Count} people";
-            Label(T.MutedText, pad.FollowTarget ? $"{who} + your target" : who);
+            Sub(T.MutedText, $"pad · {(pad.FollowTarget ? $"{who} + your target" : who)} · sends to {PadSendLabel(pad)}", 12);
         }
         else
         {
             var def = Channels.Get(view.Channel!.Value);
-            Label(T.MutedText, "#");
-            ImGui.SameLine(0, 6);
-            Label(T.HeaderText, def.Name.ToLowerInvariant().Replace(' ', '-'));
+            var color = def.Id == ChannelId.General ? T.HeaderText : T.ChannelColor(def.Id);
+            Title(T.MutedText, "#");
+            ImGui.SameLine(0, 4);
+            Title(color, def.Id == ChannelId.General ? "all" : def.Name.ToLowerInvariant().Replace(' ', '-'));
             if (def.Id == ChannelId.General)
-            {
-                ImGui.SameLine(0, 12);
-                Label(T.MutedText, "everything, in one place");
-            }
+                Sub(T.MutedText, "everything, in one place · typing goes to your game chat channel", 12);
+            else if (def.SendPrefix is { Length: > 0 } prefix)
+                Sub(T.MutedText, $"typing sends {prefix.Trim()}", 12);
         }
 
         ImGui.SetCursorScreenPos(p + new Vector2(0, headerHeight + 1));
@@ -998,7 +1017,8 @@ public sealed unsafe class ChatWindow : Window
 
             if (!string.IsNullOrEmpty(e.Sender))
             {
-                DrawMessageText(e, MessageTextColor(e, pc, out var personal), exact: personal);
+                var textColor = MessageTextColor(e, pc, out var personal);
+                WithOutline(personal ? pc : null, () => DrawMessageText(e, textColor, exact: personal));
                 MessageContextMenu(e);
             }
             ImGui.PopID();
@@ -1066,15 +1086,15 @@ public sealed unsafe class ChatWindow : Window
         {
             // "You >> Them": your name in your colour, theirs in theirs, the arrow in the tell colour.
             var mine = Config.FindPlayerColor(e.Sender, e.SenderWorld);
-            Label(mine?.Color ?? channelColor, e.Sender, exact: mine != null);
+            WithOutline(mine, () => Label(mine?.Color ?? channelColor, e.Sender, exact: mine != null));
             ImGui.SameLine(0, 6);
             Label(channelColor, ">>");
             ImGui.SameLine(0, 6);
-            Label(pc?.Color ?? channelColor, e.Target, exact: pc != null);
+            WithOutline(pc, () => Label(pc?.Color ?? channelColor, e.Target, exact: pc != null));
         }
         else
         {
-            Label(pc?.Color ?? channelColor, e.Sender, exact: pc != null);
+            WithOutline(pc, () => Label(pc?.Color ?? channelColor, e.Sender, exact: pc != null));
             if (ImGui.IsItemClicked(ImGuiMouseButton.Left) && !suggestionsHovered && !string.IsNullOrEmpty(e.SenderWorld))
                 OpenWhisper($"{e.Sender}@{e.SenderWorld}");
             if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(e.SenderWorld))
@@ -1104,7 +1124,7 @@ public sealed unsafe class ChatWindow : Window
         var words = rule != null && rule.Highlight != HighlightStyle.MessageOnly && e.Alert.Hits.Count > 0;
         var hasAt = e.Text.IndexOf(AutoTranslate.Open) >= 0;
         // Our own renderer handles outlines, alert word highlights and auto-translate colouring.
-        var custom = T.OutlineText || words || hasAt;
+        var custom = ActiveOutline != null || words || hasAt;
 
         if (rule == null && !custom)
         {
@@ -1251,11 +1271,27 @@ public sealed unsafe class ChatWindow : Window
     private Vector4 Chat(Vector4 c) => T.UseSingleTextColor ? T.SingleTextColor with { W = T.SingleTextColor.W * c.W } : c;
 
     /// <summary>Draws text at a position, with the theme's outline if that's switched on.</summary>
+    /// <summary>A person's own outline colour, while drawing their name/text (see <see cref="WithOutline"/>).</summary>
+    private Vector4? personOutline;
+
+    /// <summary>Outline colour to use right now: the person's, else the theme's (if outlines are on).</summary>
+    private Vector4? ActiveOutline => personOutline ?? (T.OutlineText ? T.OutlineColor : null);
+
+    /// <summary>Runs <paramref name="draw"/> with this person's outline (if they have one).</summary>
+    private void WithOutline(PlayerColor? pc, Action draw)
+    {
+        var previous = personOutline;
+        if (pc is { Outline: true })
+            personOutline = pc.OutlineColor;
+        try { draw(); }
+        finally { personOutline = previous; }
+    }
+
     private void Txt(ImDrawListPtr dl, Vector2 pos, Vector4 col, string text)
     {
-        if (T.OutlineText && col.W > 0.05f)
+        if (ActiveOutline is { } outline && col.W > 0.05f)
         {
-            var oc = U32(T.OutlineColor with { W = T.OutlineColor.W * col.W });
+            var oc = U32(outline with { W = outline.W * col.W });
             var t = Math.Clamp(T.OutlineThickness, 0.5f, 3f);
             for (var dx = -1; dx <= 1; dx++)
                 for (var dy = -1; dy <= 1; dy++)
@@ -1274,7 +1310,7 @@ public sealed unsafe class ChatWindow : Window
     {
         if (!exact)
             col = Chat(col);
-        if (!T.OutlineText)
+        if (ActiveOutline == null)
         {
             ImGui.TextColored(col, text);
             return;
@@ -1412,6 +1448,21 @@ public sealed unsafe class ChatWindow : Window
         if (ImGui.IsItemDeactivatedAfterEdit())
             Config.Save();
 
+        var outline = pc.Outline;
+        if (ImGui.Checkbox("Outline", ref outline)) { pc.Outline = outline; Config.Save(); }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Give their name (and any text you colour for them) an outline in this colour,\n" +
+                             "even if outlines are off in Appearance. Thickness follows Appearance → Text style.");
+        if (pc.Outline)
+        {
+            ImGui.SameLine();
+            var oc = pc.OutlineColor;
+            if (ImGui.ColorEdit4("Outline colour##pco", ref oc, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoAlpha))
+                pc.OutlineColor = oc;
+            if (ImGui.IsItemDeactivatedAfterEdit())
+                Config.Save();
+        }
+
         ColorPreview(pc, name);
 
         var msgs = pc.ColorMessages;
@@ -1453,13 +1504,14 @@ public sealed unsafe class ChatWindow : Window
         var tag = "[FC] ";
         Txt(dl, new Vector2(x, y), Chat(T.ChannelColor(ChannelId.FreeCompany)), tag);
         var nx = x + ImGui.CalcTextSize(tag).X;
-        Txt(dl, new Vector2(nx, y), pc.Color, name);
+        WithOutline(pc, () => Txt(dl, new Vector2(nx, y), pc.Color, name));
         Txt(dl, new Vector2(nx + ImGui.CalcTextSize(name).X + 8, y), Chat(T.MutedText), FormatTime(DateTime.Now));
         y += lineH;
 
         // Line 2: their message text
         var text = pc.ColorMessages ? pc.Color : Chat(T.ColorMessageTextByChannel ? T.ChannelColor(ChannelId.FreeCompany) : T.Text);
-        Txt(dl, new Vector2(x, y), text, "Hey! Want to run some maps?");
+        var msgY = y;
+        WithOutline(pc.ColorMessages ? pc : null, () => Txt(dl, new Vector2(x, msgY), text, "Hey! Want to run some maps?"));
 
         ImGui.Dummy(size);
         if (T.UseSingleTextColor)
@@ -1692,6 +1744,16 @@ public sealed unsafe class ChatWindow : Window
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(target is { } tt ? $"Add {tt.Name} to this pad" : "Target a player first");
+
+        ImGui.SameLine();
+        var me = PadManager.Me();
+        var meIn = me != null && pad.People.Any(p => string.Equals(p.Split('@')[0], me.Split('@')[0], StringComparison.OrdinalIgnoreCase));
+        ImGui.BeginDisabled(me == null || meIn);
+        if (ImGui.SmallButton("+ Me") && me != null)
+            pm.AddPerson(pad, me);
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(me == null ? "Log in first" : meIn ? "You're already in this pad" : "Add yourself to this pad (your lines show here)");
 
         ImGui.SameLine();
         if (ImGui.SmallButton("+ By name"))

@@ -47,3 +47,35 @@ public sealed class TextFont : IDisposable
         handle = null;
     }
 }
+
+/// <summary>
+/// The bold header font: the game's own UI font (Axis) in bold, a bit larger than chat text, so
+/// it's obvious which channel you're in. Rebuilt when the size changes.
+/// </summary>
+public sealed class HeaderFont : IDisposable
+{
+    private IFontHandle? handle;
+    private float builtSize = -1f;
+
+    /// <summary>0 = automatic (about a third bigger than the chat text).</summary>
+    public static float Resolve(float configured, float chatSize) =>
+        configured <= 0 ? MathF.Round(Math.Clamp(chatSize * 1.35f, 16f, 48f)) : Math.Clamp(configured, 12f, 48f);
+
+    public void Ensure(float size)
+    {
+        if (Math.Abs(size - builtSize) < 0.01f && handle != null)
+            return;
+        handle?.Dispose();
+        builtSize = size;
+        handle = Plugin.PluginInterface.UiBuilder.FontAtlas.NewGameFontHandle(
+            new Dalamud.Interface.GameFonts.GameFontStyle(Dalamud.Interface.GameFonts.GameFontFamily.Axis, size) { Bold = true });
+    }
+
+    public IDisposable? Push() => handle is { Available: true } ? handle.Push() : null;
+
+    public void Dispose()
+    {
+        handle?.Dispose();
+        handle = null;
+    }
+}

@@ -34,7 +34,7 @@ XIVChatHub is a chat window laid out like Discord:
   lines and tells you send them are included too ("My lines").
   - **New pad** (bottom of the bar) creates one, adding your current target if you have one. Or
     right-click anyone in chat → *Add to a pad* → pick a pad or *New pad with them*.
-  - In a pad: **+ Target**, **+ By name**, **Follow target** (also shows whoever you're targeting,
+  - In a pad: **+ Target**, **+ Me** (add yourself), **+ By name**, **Follow target** (also shows whoever you're targeting,
     like Snooper), and **My lines**. People appear as tags in their colour; click one to remove
     them.
   - **Send:** each pad has its own send-to (Say, Party, FC, Emote, linkshells…, or a tell to
@@ -66,8 +66,9 @@ XIVChatHub is a chat window laid out like Discord:
   thickness, and optionally use **one colour for all text** (people you've given a colour keep theirs). One click sets **white text with a
   black outline**, which is readable on any background. "Outline only" keeps your channel and
   people colours. The box you're typing in isn't outlined.
-- **People colours:** give friends (or yourself) their own colour. The colour menu shows a live
-  preview of how they'll look in chat, with your outline and background. It shows on their name in
+- **People colours:** give friends (or yourself) their own colour. Each person can also have their
+  **own outline colour** (even with outlines off globally). The colour menu shows a live
+  preview of how they'll look in chat, with the outline and your chat background. It shows on their name in
   *every* channel (Say, Party, FC…) and in tells (`You >> Them` uses your colour and theirs).
   Tell text stays your tell colour unless you tick "Colour the text of their tells too". Their
   message text in other channels and their whisper button can use it too. Right-click
@@ -77,6 +78,10 @@ XIVChatHub is a chat window laid out like Discord:
   tell colour (or that person's colour). In ALL it matches the channel the game's chat is set to,
   and a command at the start (`/p `, `/fc `, `/l3 `, `/t `…) switches it to where the message
   will actually go.
+- **Bold channel header:** the name of the chat you're in is shown large and bold at the top,
+  in the game's own UI font and in that channel's colour (Party blue, FC teal, a pad's colour, a
+  person's colour for whispers), with a note of where typing goes. Its size is automatic or
+  set in Appearance → Text size.
 - **Text size:** a slider from 10 to 40 px (plus Smaller/Larger buttons) for messages, the header
   and the message box. The font is rebuilt at that size, so it stays sharp instead of being scaled.
 - **Spell check:** misspelled words get a red squiggle as you type. Right-click one for

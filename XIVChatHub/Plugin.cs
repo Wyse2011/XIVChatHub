@@ -42,6 +42,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public ChatStore Store { get; }
     public SpellChecker Spelling { get; } = new();
     public TextFont ChatFont { get; } = new();
+    public HeaderFont HeaderFont { get; } = new();
     public AlertEngine Alerts { get; private set; } = null!;
     public CommandCatalog Commands { get; } = new();
     public PadManager Pads { get; private set; } = null!;
@@ -113,6 +114,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenConfigUi -= SettingsWindow.Toggle;
 
         ChatFont.Dispose();
+        HeaderFont.Dispose();
         AlertSound.Stop();
         CommandManager.RemoveHandler(Command);
         CommandManager.RemoveHandler(ShortCommand);
