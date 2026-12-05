@@ -1,0 +1,13 @@
+{
+  "Author": "You",
+  "Name": "XIVChatHub",
+  "InternalName": "XIVChatHub",
+  "AssemblyVersion": "0.1.0.0",
+  "Description": "A Discord-style chat window: a channel rail on the left for General, Party, Free Company, linkshells and more, with a tab for each person who whispers you that lights up and shakes when a new tell arrives.",
+  "Punchline": "Discord-style chat for FFXIV.",
+  "ApplicableVersion": "any",
+  "DalamudApiLevel": 15,
+  "LoadPriority": 0,
+  "Tags": [ "chat", "ui", "tells" ],
+  "RepoUrl": ""
+}
