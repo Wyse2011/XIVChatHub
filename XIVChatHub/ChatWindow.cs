@@ -1333,7 +1333,7 @@ public sealed unsafe class ChatWindow : Window
         // Our own renderer handles outlines, alert word highlights and auto-translate colouring.
         var hasLink = Config.ClickableLinks &&
                       (e.Text.Contains("http", StringComparison.OrdinalIgnoreCase) || e.Text.Contains("www.", StringComparison.OrdinalIgnoreCase));
-        var custom = ActiveOutline != null || words || hasAt || hasLink;
+        var custom = ActiveOutline != null || words || hasAt || hasLink || e.Items.Count > 0;
 
         if (rule == null && !custom)
         {
@@ -1347,7 +1347,7 @@ public sealed unsafe class ChatWindow : Window
         var width = ImGui.GetContentRegionAvail().X;
         var hits = words ? e.Alert.Hits : [];
         var height = custom
-            ? GetLayout(e.Text, hits, width).Lines * ImGui.GetTextLineHeight()
+            ? GetLayout(e.Text, hits, width, e.Items).Lines * ImGui.GetTextLineHeight()
             : ImGui.CalcTextSize(e.Text, false, width).Y;
 
         // Alert tint: background + coloured bar on the left, like a Discord mention.
@@ -1362,7 +1362,7 @@ public sealed unsafe class ChatWindow : Window
 
         if (custom)
         {
-            DrawRichText(e.Text, color, hits, rule?.Color ?? color, width, rule is { Outline: true } ? rule.OutlineColor : null);
+            DrawRichText(e.Text, color, hits, rule?.Color ?? color, width, rule is { Outline: true } ? rule.OutlineColor : null, e.Items);
         }
         else
         {
@@ -1373,7 +1373,7 @@ public sealed unsafe class ChatWindow : Window
     }
 
     // Piece kinds for the word renderer.
-    private const byte KindNormal = 0, KindAlert = 1, KindAutoTranslate = 2, KindLink = 3;
+    private const byte KindNormal = 0, KindAlert = 1, KindAutoTranslate = 2, KindLink = 3, KindItem = 4;
 
     /// <summary>Web addresses: http(s)://… or www.…</summary>
     private static readonly System.Text.RegularExpressions.Regex LinkRegex = new(
@@ -1399,7 +1399,7 @@ public sealed unsafe class ChatWindow : Window
     }
 
     /// <summary>What each character is: normal, part of an alert match, or inside an auto-translate phrase.</summary>
-    private static byte[] Kinds(string text, List<AlertHit> hits)
+    private static byte[] Kinds(string text, List<AlertHit> hits, IReadOnlyList<ItemLink>? items = null)
     {
         var kinds = new byte[text.Length];
         // Auto-translate phrases sit between the game's arrows.
@@ -1420,13 +1420,18 @@ public sealed unsafe class ChatWindow : Window
             foreach (var (start, length, _) in Links(text))
                 for (var k = start; k < start + length; k++)
                     kinds[k] = KindLink;
+        // Item links (e.g. /isearch results) win over everything.
+        if (items != null)
+            foreach (var it in items)
+                for (var k = it.Start; k < Math.Min(text.Length, it.Start + it.Length); k++)
+                    kinds[k] = KindItem;
         return kinds;
     }
 
     /// <summary>Splits text into pieces (words and spaces, each with one kind) so lines can wrap.</summary>
-    private static IEnumerable<(string Piece, byte Kind)> Pieces(string text, List<AlertHit> hits)
+    private static IEnumerable<(string Piece, byte Kind)> Pieces(string text, List<AlertHit> hits, IReadOnlyList<ItemLink>? items = null)
     {
-        var kinds = Kinds(text, hits);
+        var kinds = Kinds(text, hits, items);
         var i = 0;
         while (i < text.Length)
         {
@@ -1440,12 +1445,12 @@ public sealed unsafe class ChatWindow : Window
     }
 
     /// <summary>Lays out pieces into lines no wider than <paramref name="width"/>.</summary>
-    private static List<(string Piece, byte Kind, float X, int Line)> Layout(string text, List<AlertHit> hits, float width)
+    private static List<(string Piece, byte Kind, float X, int Line)> Layout(string text, List<AlertHit> hits, float width, IReadOnlyList<ItemLink>? items = null)
     {
         var placed = new List<(string, byte, float, int)>();
         float x = 0;
         var line = 0;
-        foreach (var (piece, kind) in Pieces(text, hits))
+        foreach (var (piece, kind) in Pieces(text, hits, items))
         {
             var isSpace = piece.Length > 0 && char.IsWhiteSpace(piece[0]);
             var w = ImGui.CalcTextSize(piece, false, -1f).X;
@@ -1488,12 +1493,12 @@ public sealed unsafe class ChatWindow : Window
     /// Skips drawing when off screen.
     /// </summary>
     private void DrawRichText(string text, Vector4 color, List<AlertHit> hits, Vector4 hitColor, float width,
-                              Vector4? hitOutline = null)
+                              Vector4? hitOutline = null, IReadOnlyList<ItemLink>? items = null)
     {
         var dl = ImGui.GetWindowDrawList();
         var origin = ImGui.GetCursorScreenPos();
         var lineH = ImGui.GetTextLineHeight();
-        var layout = GetLayout(text, hits, width);
+        var layout = GetLayout(text, hits, width, items);
         var size = new Vector2(width, layout.Lines * lineH);
 
         if (ImGui.IsRectVisible(origin, origin + size))
@@ -1527,6 +1532,9 @@ public sealed unsafe class ChatWindow : Window
                         break;
                     case KindLink:
                         DrawLinkPiece(dl, p, text, piece, color);
+                        break;
+                    case KindItem:
+                        DrawItemPiece(dl, p, text, piece, color, items);
                         break;
                     default:
                         Txt(dl, p, color, piece);
@@ -1584,6 +1592,41 @@ public sealed unsafe class ChatWindow : Window
                 catch (Exception ex) { Plugin.Log.Warning(ex, "Couldn't open link"); }
             }
         }
+    }
+
+    /// <summary>Part of an item link: hover to see where you keep that item (retainers, saddlebag…).</summary>
+    private void DrawItemPiece(ImDrawListPtr dl, Vector2 p, string text, string piece, Vector4 color, IReadOnlyList<ItemLink>? items)
+    {
+        var sz = ImGui.CalcTextSize(piece, false, -1f);
+        var hovered = ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(p, p + sz);
+        var col = hovered ? Vector4.Lerp(color, Vector4.One, 0.35f) with { W = color.W } : color;
+        Txt(dl, p, col, piece);
+        if (!hovered || items == null)
+            return;
+        dl.AddLine(p + new Vector2(0, sz.Y - 1f), p + new Vector2(sz.X, sz.Y - 1f), U32(col), 1f);
+
+        ItemLink? link = null;
+        foreach (var it in items)
+            if (it.Start + it.Length <= text.Length && text.AsSpan(it.Start, it.Length).IndexOf(piece.AsSpan()) >= 0)
+            {
+                link = it;
+                break;
+            }
+        if (link is not { } l)
+            return;
+
+        ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        var where = ItemLocations.Find(l.ItemId, Config);
+        ImGui.BeginTooltip();
+        ImGui.TextUnformatted(ItemLocations.Name(l.ItemId) + (l.Hq ? " (HQ)" : ""));
+        ImGui.Separator();
+        if (where.Count == 0)
+            ImGui.TextColored(T.MutedText, "Not found in your inventory, saddlebag, retainers or dresser.");
+        foreach (var (place, count) in where)
+            ImGui.TextUnformatted(count > 0 ? $"{place}  ×{count}" : place);
+        if (!ItemLocations.RetainersKnown)
+            ImGui.TextColored(T.MutedText, "Retainer names show after you use a summoning bell once.");
+        ImGui.EndTooltip();
     }
 
     // ------------------------------------------------------------------ outlined text
@@ -1652,13 +1695,13 @@ public sealed unsafe class ChatWindow : Window
 
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, LayoutCache> layoutCache = new();
 
-    private LayoutCache GetLayout(string text, List<AlertHit> hits, float width)
+    private LayoutCache GetLayout(string text, List<AlertHit> hits, float width, IReadOnlyList<ItemLink>? itemLinks = null)
     {
         var size = ImGui.GetFontSize();
-        var hk = hits.Aggregate(17, (h, x) => h * 31 + x.Start * 7 + x.Length);
+        var hk = hits.Aggregate(17, (h, x) => h * 31 + x.Start * 7 + x.Length) * 13 + (itemLinks?.Count ?? 0);
         if (layoutCache.TryGetValue(text, out var c) && Math.Abs(c.Width - width) < 0.5f && c.FontSize == size && c.HitsKey == hk)
             return c;
-        var items = Layout(text, hits, width);
+        var items = Layout(text, hits, width, itemLinks);
         c = new LayoutCache { Width = width, FontSize = size, HitsKey = hk, Items = items, Lines = items.Count == 0 ? 1 : items[^1].Line + 1 };
         layoutCache.AddOrUpdate(text, c);
         return c;

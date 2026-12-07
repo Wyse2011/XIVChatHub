@@ -265,6 +265,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Target = outgoing ? senderName : "",
             TargetWorld = outgoing ? senderWorld : "",
             Text = messageSe.TextValue,
+            Items = FindItemLinks(messageSe),
             Outgoing = outgoing,
             FromSelf = sentByMe || outgoing,
         };
@@ -445,6 +446,39 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var se = Math.Clamp(Config.WhisperSoundEffect, 1, 16);
         // Same sounds as <se.1> .. <se.16> in macros.
         Framework.RunOnFrameworkThread(() => UIGlobals.PlayChatSoundEffect((uint)se));
+    }
+
+    /// <summary>Where each item link sits in the plain text of a message.</summary>
+    private static IReadOnlyList<ItemLink> FindItemLinks(SeString se)
+    {
+        List<ItemLink>? links = null;
+        var pos = 0;
+        ItemPayload? open = null;
+        var openStart = 0;
+        foreach (var p in se.Payloads)
+        {
+            switch (p)
+            {
+                case ItemPayload item:
+                    open = item;
+                    openStart = pos;
+                    break;
+                case RawPayload raw when open != null && raw.Equals(RawPayload.LinkTerminator):
+                    if (pos > openStart)
+                        (links ??= []).Add(new ItemLink(openStart, pos - openStart, open.ItemId, open.IsHQ));
+                    open = null;
+                    break;
+            }
+            if (p is ITextProvider tp)
+                pos += tp.Text?.Length ?? 0;
+        }
+        if (open != null && pos > openStart)
+            (links ??= []).Add(new ItemLink(openStart, pos - openStart, open.ItemId, open.IsHQ));
+
+        // Only trust the positions if they add up to the same text the window shows.
+        if (links == null || pos != se.TextValue.Length)
+            return [];
+        return links;
     }
 
     private static string MyHomeWorld() => PlayerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";

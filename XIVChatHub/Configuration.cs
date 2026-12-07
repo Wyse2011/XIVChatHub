@@ -50,6 +50,9 @@ public class Configuration : IPluginConfiguration
     /// </summary>
     public bool GameWindowsOnTop { get; set; } = true;
 
+    /// <summary>Retainer names by retainer id (remembered, since the game only loads them at a summoning bell).</summary>
+    public Dictionary<ulong, string> RetainerNames { get; set; } = new();
+
     /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
     public bool ShowInGpose { get; set; } = true;
 

@@ -25,7 +25,13 @@ public sealed class ChatEntry
     public bool FromSelf { get; init; }
     /// <summary>For tells: true if you sent it.</summary>
     public bool Outgoing { get; init; }
+
+    /// <summary>Item links in the text (e.g. /isearch results), by character position.</summary>
+    public IReadOnlyList<ItemLink> Items { get; init; } = [];
 }
+
+/// <summary>An item link inside a chat line.</summary>
+public readonly record struct ItemLink(int Start, int Length, uint ItemId, bool Hq);
 
 public sealed class WhisperThread
 {

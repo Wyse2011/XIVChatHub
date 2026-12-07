@@ -1,0 +1,125 @@
+using System;
+using System.Collections.Generic;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
+using Lumina.Excel.Sheets;
+
+namespace XIVChatHub;
+
+/// <summary>
+/// Where you keep an item, from the same data the game's /isearch uses: your bags, saddlebag,
+/// glamour dresser, and each retainer's inventory.
+/// </summary>
+public static unsafe class ItemLocations
+{
+    /// <summary>True once we know at least one retainer's name.</summary>
+    public static bool RetainersKnown { get; private set; }
+
+    private static readonly Dictionary<uint, string> NameCache = new();
+
+    public static string Name(uint itemId)
+    {
+        var id = BaseId(itemId);
+        if (NameCache.TryGetValue(id, out var n))
+            return n;
+        n = Plugin.DataManager.GetExcelSheet<Item>().GetRowOrDefault(id)?.Name.ExtractText() ?? $"Item {id}";
+        NameCache[id] = n;
+        return n;
+    }
+
+    /// <summary>Item ids may carry HQ (+1,000,000) or collectable (+500,000) markers.</summary>
+    private static uint BaseId(uint id)
+    {
+        if (id >= 1_000_000) id -= 1_000_000;
+        else if (id >= 500_000) id -= 500_000;
+        return id;
+    }
+
+    public static List<(string Place, int Count)> Find(uint itemId, Configuration config)
+    {
+        var result = new List<(string, int)>();
+        var id = BaseId(itemId);
+
+        try
+        {
+            // Your own bags and armoury.
+            var inv = InventoryManager.Instance();
+            if (inv != null)
+            {
+                var bag = inv->GetInventoryItemCount(id, false, false, false) + inv->GetInventoryItemCount(id, true, false, false);
+                if (bag > 0) result.Add(("Inventory", bag));
+                var all = inv->GetInventoryItemCount(id, false, true, true) + inv->GetInventoryItemCount(id, true, true, true);
+                if (all > bag) result.Add(("Armoury chest / equipped", all - bag));
+            }
+
+            var finder = ItemFinderModule.Instance();
+            if (finder == null)
+                return result;
+
+            // Saddlebags.
+            var saddle = CountIn(finder->SaddleBagItemIds, finder->SaddleBagItemCount, id);
+            if (saddle > 0) result.Add(("Saddlebag", saddle));
+            var premium = CountIn(finder->PremiumSaddleBagItemIds, finder->PremiumSaddleBagItemCount, id);
+            if (premium > 0) result.Add(("Premium saddlebag", premium));
+
+            // Glamour dresser.
+            var dresser = 0;
+            foreach (var g in finder->GlamourDresserItemIds)
+                if (g != 0 && BaseId(g) == id) dresser++;
+            if (dresser > 0) result.Add(("Glamour dresser", dresser));
+
+            // Retainers.
+            LearnRetainerNames(config);
+            foreach (var kv in finder->RetainerInventories)
+            {
+                var ri = kv.Item2.Value;
+                if (ri == null) continue;
+                var count = CountIn(ri->ItemIds, ri->ItemCount, id);
+                var equipped = 0;
+                foreach (var e in ri->EquippedItemIds)
+                    if (e != 0 && BaseId(e) == id) equipped++;
+                if (count + equipped == 0) continue;
+
+                var name = config.RetainerNames.TryGetValue(kv.Item1, out var rn) ? rn : $"Retainer {kv.Item1 & 0xFFFF:X4}";
+                result.Add(($"Retainer: {name}", count + equipped));
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Debug(ex, "Item location lookup failed");
+        }
+        return result;
+    }
+
+    private static int CountIn(Span<uint> ids, Span<ushort> counts, uint id)
+    {
+        var total = 0;
+        for (var i = 0; i < ids.Length; i++)
+            if (ids[i] != 0 && BaseId(ids[i]) == id)
+                total += i < counts.Length && counts[i] > 0 ? counts[i] : 1;
+        return total;
+    }
+
+    /// <summary>The game only knows retainer names after a summoning bell; remember them for later.</summary>
+    private static void LearnRetainerNames(Configuration config)
+    {
+        var rm = RetainerManager.Instance();
+        if (rm != null && rm->IsReady)
+        {
+            var changed = false;
+            foreach (ref var r in rm->Retainers)
+            {
+                if (r.RetainerId == 0) continue;
+                var name = r.NameString;
+                if (string.IsNullOrEmpty(name)) continue;
+                if (!config.RetainerNames.TryGetValue(r.RetainerId, out var old) || old != name)
+                {
+                    config.RetainerNames[r.RetainerId] = name;
+                    changed = true;
+                }
+            }
+            if (changed) config.Save();
+        }
+        RetainersKnown = config.RetainerNames.Count > 0;
+    }
+}
