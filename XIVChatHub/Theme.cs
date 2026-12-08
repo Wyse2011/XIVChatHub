@@ -28,6 +28,19 @@ public class Theme
     public Vector4 WhisperAlertB { get; set; }
     public Vector4 ActionButton { get; set; }
 
+    /// <summary>How the selected rail button is drawn.</summary>
+    public ButtonStyle SelectedStyle { get; set; } = ButtonStyle.ChannelColor;
+    /// <summary>Selected button fill/text (for <see cref="ButtonStyle.Custom"/>).</summary>
+    public Vector4 ButtonSelected { get; set; } = new(0.35f, 0.40f, 0.95f, 1f);
+    public Vector4 ButtonSelectedText { get; set; } = new(1f, 1f, 1f, 1f);
+    /// <summary>Hovered button fill (Tinted and Custom styles).</summary>
+    public Vector4 ButtonHover { get; set; } = new(0.25f, 0.25f, 0.30f, 1f);
+    /// <summary>Idle button text: the channel's colour, or <see cref="ButtonText"/>.</summary>
+    public bool ButtonTextByChannel { get; set; } = true;
+    public Vector4 ButtonText { get; set; } = new(0.86f, 0.87f, 0.88f, 1f);
+    /// <summary>Corner roundness of the wide rail rows (pixels).</summary>
+    public float ButtonRounding { get; set; } = 8f;
+
     // Chat
     public Vector4 TellColor { get; set; }
     public Vector4 EmoteColor { get; set; }
@@ -189,7 +202,63 @@ public class Theme
         OtherColor = Rgb(0xCCCCCC),
         SpellError = Rgb(0xFF5A50),
         ColorMessageTextByChannel = true,
+        SelectedStyle = ButtonStyle.Tinted,
+        ButtonHover = Rgb(0x3A3122, 0.95f),
     };
+
+    /// <summary>Shared shape for the extra presets.</summary>
+    private static Theme Make(uint rail, uint main, uint header, uint input, uint divider, uint text, uint muted,
+                              uint headerText, uint idle, uint accent, ButtonStyle style, uint selected, uint selectedText,
+                              uint hover, float alpha = 1f, bool channelText = true, uint buttonText = 0xDDDDDD) => new()
+    {
+        RailBackground = Rgb(rail, alpha),
+        MainBackground = Rgb(main, alpha * 0.92f),
+        HeaderBackground = Rgb(header, alpha),
+        InputBackground = Rgb(input, alpha),
+        Divider = Rgb(divider),
+        Text = Rgb(text),
+        MutedText = Rgb(muted),
+        HeaderText = Rgb(headerText),
+        InputText = Rgb(text),
+        ButtonIdle = Rgb(idle, MathF.Max(alpha, 0.85f)),
+        SelectionPill = Rgb(accent),
+        UnreadBadge = Rgb(0xE5484D),
+        UnreadBadgeText = Rgb(0xFFFFFF),
+        WhisperAlertA = Rgb(0xF0B232),
+        WhisperAlertB = Rgb(0xE5484D),
+        ActionButton = Rgb(accent),
+        TellColor = Rgb(0xFFB8DE),
+        EmoteColor = Rgb(0xBAFFF0),
+        OtherColor = Rgb(muted),
+        SpellError = Rgb(0xFF5A50),
+        SelectedStyle = style,
+        ButtonSelected = Rgb(selected),
+        ButtonSelectedText = Rgb(selectedText),
+        ButtonHover = Rgb(hover, MathF.Max(alpha, 0.85f)),
+        ButtonTextByChannel = channelText,
+        ButtonText = Rgb(buttonText),
+    };
+
+    public static Theme Crystarium() => Make(0x0A1424, 0x0E1B30, 0x0C182B, 0x14243D, 0x24406A, 0xDCEBFF, 0x7FA3C8,
+        0xBFE6FF, 0x13233B, 0x7FD6FF, ButtonStyle.Tinted, 0x1E4466, 0xFFFFFF, 0x1A3250, alpha: 0.88f);
+
+    public static Theme Ishgard() => Make(0x1C222B, 0x242B36, 0x1F2630, 0x2C3542, 0x3A4656, 0xE6ECF3, 0x93A1B3,
+        0xFFFFFF, 0x2A323E, 0x9EC3E6, ButtonStyle.Custom, 0x4A6385, 0xFFFFFF, 0x364253);
+
+    public static Theme UlDah() => Make(0x1A140C, 0x221A10, 0x1D160D, 0x2A2114, 0x5A4A2E, 0xF1E6CF, 0xB39C72,
+        0xF4D58A, 0x2A2116, 0xD9B25A, ButtonStyle.Custom, 0xC8A24A, 0x1A140C, 0x3A2E1C, alpha: 0.9f);
+
+    public static Theme Gridania() => Make(0x0E1A12, 0x132219, 0x101E15, 0x1A2C20, 0x2E4A36, 0xE2F2E4, 0x8FB397,
+        0xC9F0B8, 0x18281D, 0x7FD08A, ButtonStyle.Tinted, 0x24432C, 0xFFFFFF, 0x1F3526, alpha: 0.9f);
+
+    public static Theme RoseGarden() => Make(0x1E0F18, 0x261420, 0x21111B, 0x30192A, 0x55304A, 0xF6E3EE, 0xC08AA8,
+        0xFFC2E0, 0x2E1726, 0xF08CC0, ButtonStyle.Custom, 0x8A3B5E, 0xFFFFFF, 0x3E2034, alpha: 0.92f);
+
+    public static Theme Void() => Make(0x000000, 0x000000, 0x000000, 0x0C0C0C, 0x262626, 0xEDEDED, 0x8A8A8A,
+        0xFFFFFF, 0x111111, 0xBBBBBB, ButtonStyle.Tinted, 0x222222, 0xFFFFFF, 0x1A1A1A, alpha: 0.80f);
+
+    public static Theme Mono() => Make(0x17181A, 0x1E1F22, 0x1A1B1E, 0x26282C, 0x33353A, 0xE4E6EA, 0x8E929A,
+        0xFFFFFF, 0x24262A, 0x5865F2, ButtonStyle.Custom, 0x5865F2, 0xFFFFFF, 0x2E3035, channelText: false);
 
     public static readonly (string Name, Func<Theme> Make)[] Presets =
     [
@@ -197,6 +266,13 @@ public class Theme
         ("Discord Light", DiscordLight),
         ("Midnight", Midnight),
         ("Eorzea (classic, see-through)", Eorzea),
+        ("Crystarium (icy blue, see-through)", Crystarium),
+        ("Ishgard (slate)", Ishgard),
+        ("Ul'dah (sand and gold)", UlDah),
+        ("Gridania (forest)", Gridania),
+        ("Rose Garden", RoseGarden),
+        ("Void (black, see-through)", Void),
+        ("Mono (plain buttons)", Mono),
     ];
 }
 
@@ -220,4 +296,15 @@ public class PlayerColor
     public Vector4 OutlineColor { get; set; } = new(0f, 0f, 0f, 1f);
     /// <summary>Use this colour for their whisper button too.</summary>
     public bool ColorWhisperButton { get; set; } = true;
+}
+
+/// <summary>How the selected channel/whisper/pad button looks.</summary>
+public enum ButtonStyle
+{
+    /// <summary>Filled with the channel's own colour.</summary>
+    ChannelColor,
+    /// <summary>A soft tint of the channel colour with an outline in it.</summary>
+    Tinted,
+    /// <summary>Your own fill and text colour.</summary>
+    Custom,
 }

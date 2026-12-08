@@ -812,7 +812,8 @@ public sealed unsafe class ChatWindow : Window
         var pos = basePos with { X = basePos.X + wobble };
 
         // Narrow: circle when idle, rounded square when hovered/selected. Wide: rounded rows.
-        var rounding = wide ? 8f : selected || hovered ? 15f : size.X / 2f;
+        var rounding = wide ? Math.Clamp(T.ButtonRounding, 0f, size.Y / 2f) : selected || hovered ? 15f : size.X / 2f;
+        var idleOpaque = T.ButtonIdle with { W = MathF.Max(T.ButtonIdle.W, 0.85f) };
 
         Vector4 fill;
         Vector4 textCol;
@@ -825,18 +826,45 @@ public sealed unsafe class ChatWindow : Window
         }
         else if (selected)
         {
-            fill = accent;
-            textCol = ReadableOn(accent);
+            switch (T.SelectedStyle)
+            {
+                case ButtonStyle.Tinted:
+                    fill = Vector4.Lerp(idleOpaque, accent with { W = idleOpaque.W }, 0.32f);
+                    textCol = Vector4.Lerp(accent, Vector4.One, 0.25f) with { W = 1f };
+                    break;
+                case ButtonStyle.Custom:
+                    fill = T.ButtonSelected;
+                    textCol = T.ButtonSelectedText;
+                    break;
+                default:
+                    fill = accent;
+                    textCol = ReadableOn(accent);
+                    break;
+            }
         }
         else if (hovered)
         {
-            fill = accent * new Vector4(0.85f, 0.85f, 0.85f, 1f);
-            textCol = ReadableOn(fill);
+            switch (T.SelectedStyle)
+            {
+                case ButtonStyle.Tinted:
+                    fill = Vector4.Lerp(idleOpaque, accent with { W = idleOpaque.W }, 0.16f);
+                    textCol = T.ButtonTextByChannel ? accent : T.ButtonText;
+                    break;
+                case ButtonStyle.Custom:
+                    fill = T.ButtonHover;
+                    textCol = T.ButtonTextByChannel ? accent : T.ButtonText;
+                    break;
+                default:
+                    fill = accent * new Vector4(0.85f, 0.85f, 0.85f, 1f);
+                    textCol = ReadableOn(fill);
+                    break;
+            }
         }
         else
         {
             fill = T.ButtonIdle;
-            textCol = muted ? accent with { W = accent.W * 0.35f } : accent;
+            var idleText = T.ButtonTextByChannel ? accent : T.ButtonText;
+            textCol = muted ? idleText with { W = idleText.W * 0.35f } : idleText;
         }
 
         // Greyed out (e.g. tells while in GPose): still clickable to read, but faded.
@@ -848,6 +876,8 @@ public sealed unsafe class ChatWindow : Window
         }
 
         dl.AddRectFilled(pos, pos + size, U32(fill), rounding);
+        if (selected && !alert && T.SelectedStyle == ButtonStyle.Tinted)
+            dl.AddRect(pos, pos + size, U32(accent with { W = 0.9f }), rounding, ImDrawFlags.None, 1.5f);
 
         // Badge text (unread count, or "@N" for alert matches — shown even when muted).
         string? badge = null;

@@ -937,6 +937,35 @@ public sealed class SettingsWindow : Window
 
         Section("Channel rail");
         changed |= Color("Idle button", t.ButtonIdle, v => t.ButtonIdle = v);
+        {
+            var style = (int)t.SelectedStyle;
+            ImGui.SetNextItemWidth(240);
+            if (ImGui.Combo("Selected button style", ref style,
+                    ["Filled with the channel's colour", "Soft tint + outline in the channel's colour", "My own colours (below)"], 3))
+            {
+                t.SelectedStyle = (ButtonStyle)style;
+                changed = true;
+            }
+        }
+        if (t.SelectedStyle == ButtonStyle.Custom)
+        {
+            changed |= Color("Selected button", t.ButtonSelected, v => t.ButtonSelected = v);
+            changed |= Color("Selected button text", t.ButtonSelectedText, v => t.ButtonSelectedText = v);
+        }
+        if (t.SelectedStyle != ButtonStyle.ChannelColor)
+            changed |= Color("Hovered button", t.ButtonHover, v => t.ButtonHover = v);
+        changed |= Checkbox("Button names use their channel's colour", t.ButtonTextByChannel, v => t.ButtonTextByChannel = v);
+        if (!t.ButtonTextByChannel)
+            changed |= Color("Button names", t.ButtonText, v => t.ButtonText = v);
+        {
+            var r = t.ButtonRounding;
+            ImGui.SetNextItemWidth(240);
+            if (ImGui.SliderFloat("Button roundness (wide rail)", ref r, 0f, 16f, "%.0f px"))
+            {
+                t.ButtonRounding = r;
+                changed = true;
+            }
+        }
         changed |= Color("Selected marker", t.SelectionPill, v => t.SelectionPill = v);
         changed |= Color("Unread badge", t.UnreadBadge, v => t.UnreadBadge = v);
         changed |= Color("Unread badge text", t.UnreadBadgeText, v => t.UnreadBadgeText = v);
