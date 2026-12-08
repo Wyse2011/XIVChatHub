@@ -40,6 +40,10 @@ public sealed unsafe class ChatWindow : Window
     // Text-box callback state.
     private readonly ImGui.ImGuiInputTextCallbackPtrDelegate inputCallback;
     private bool pendingCursorEnd;
+    private int pendingCursorAt = -1;   // put the cursor here (raw char index) when the box next focuses
+    private bool pendingSelectAll;
+    private int selRawStart, selRawEnd; // current selection in the box (raw char indices)
+    private (int Start, int End) menuSel;  // selection when the right-click menu opened
 
     // Slash-command autocomplete.
     private List<CommandSuggestion> suggestions = [];
@@ -2156,6 +2160,7 @@ public sealed unsafe class ChatWindow : Window
         var fakedCtrl = IsTyping && io.KeyShift && !io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Enter);
         if (fakedCtrl) io.KeyCtrl = true;
 
+        var wasTyping = IsTyping;
         ImGui.BeginDisabled(gposeBlocked);
         var submitted = ImGui.InputTextMultiline("##chatinput", ref input, 6000, new Vector2(boxW, boxH),
             ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.CtrlEnterForNewLine |
@@ -2166,6 +2171,20 @@ public sealed unsafe class ChatWindow : Window
         ImGui.EndDisabled();
 
         if (fakedCtrl) io.KeyCtrl = false;
+
+        var rightClickedBox = !gposeBlocked && ImGui.IsItemHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Right);
+        if (rightClickedBox)
+        {
+            // Remember what was selected: opening the menu takes focus away from the box.
+            menuSel = wasTyping ? (Math.Min(selRawStart, selRawEnd), Math.Max(selRawStart, selRawEnd)) : (input.Length, input.Length);
+            menuSel = (Math.Clamp(menuSel.Start, 0, input.Length), Math.Clamp(menuSel.End, 0, input.Length));
+            spellTarget = null;
+            spellSuggestions = [];
+        }
+
+        // Ctrl+C / Ctrl+X: copy the text without the box's own line wrapping.
+        if (wasTyping && io.KeyCtrl && (ImGui.IsKeyPressed(ImGuiKey.C) || ImGui.IsKeyPressed(ImGuiKey.X)))
+            CleanClipboard();
 
         var inputActive = ImGui.IsItemActive();
         IsTyping = inputActive;
@@ -2178,6 +2197,8 @@ public sealed unsafe class ChatWindow : Window
 
         if (!gposeBlocked && lineCount <= maxLines)
             DrawSpellCheck(framePadding);
+        if (rightClickedBox)
+            openSpellMenu = true; // Cut / Copy / Paste (plus spelling fixes when on a misspelled word)
 
         // Auto-translate button at the end of the message box (Tab does the same).
         ImGui.SameLine(0, 6);
@@ -3056,11 +3077,34 @@ public sealed unsafe class ChatWindow : Window
                     }
                     lastCursorChar = nc;
                 }
-                if (pendingCursorEnd)
+                if (pendingSelectAll)
+                {
+                    data.SelectionStart = 0;
+                    data.SelectionEnd = data.CursorPos = data.BufTextLen;
+                    pendingSelectAll = false;
+                    pendingCursorEnd = false;
+                }
+                else if (pendingCursorAt >= 0)
+                {
+                    var rawNow = System.Text.Encoding.UTF8.GetString(data.BufTextSpan);
+                    data.CursorPos = ByteIndex(rawNow, Math.Min(pendingCursorAt, rawNow.Length));
+                    data.SelectionStart = data.SelectionEnd = data.CursorPos;
+                    lastCursorChar = Math.Min(pendingCursorAt, rawNow.Length);
+                    pendingCursorAt = -1;
+                    pendingCursorEnd = false;
+                }
+                else if (pendingCursorEnd)
                 {
                     data.CursorPos = data.BufTextLen;
                     data.SelectionStart = data.SelectionEnd = data.CursorPos;
                     pendingCursorEnd = false;
+                }
+
+                // Track the selection for the right-click menu.
+                {
+                    var selSpan = data.BufTextSpan;
+                    selRawStart = CharIndex(selSpan, data.SelectionStart);
+                    selRawEnd = CharIndex(selSpan, data.SelectionEnd);
                 }
                 break;
 
@@ -3447,8 +3491,11 @@ public sealed unsafe class ChatWindow : Window
         if (!ImGui.BeginPopup("##spellfix"))
             return;
 
+        DrawEditMenuItems();
+
         if (spellTarget is { } target)
         {
+            ImGui.Separator();
             if (spellSuggestions.Count == 0)
                 ImGui.TextDisabled("No suggestions");
 
@@ -3473,6 +3520,63 @@ public sealed unsafe class ChatWindow : Window
             }
         }
         ImGui.EndPopup();
+    }
+
+    /// <summary>Cut / Copy / Paste / Select all, for the message box's right-click menu.</summary>
+    private void DrawEditMenuItems()
+    {
+        var (s, e) = menuSel;
+        s = Math.Clamp(s, 0, input.Length);
+        e = Math.Clamp(e, s, input.Length);
+        var hasSel = Logical(input[s..e]).Length > 0;
+        string clip;
+        try { clip = ImGui.GetClipboardText() ?? ""; } catch { clip = ""; }
+
+        if (ImGui.MenuItem("Cut", "Ctrl+X", false, hasSel))
+        {
+            ImGui.SetClipboardText(Logical(input[s..e]));
+            ReplaceRange(s, e, "");
+        }
+        if (ImGui.MenuItem("Copy", "Ctrl+C", false, hasSel))
+        {
+            ImGui.SetClipboardText(Logical(input[s..e]));
+            refocusInput = true;
+        }
+        if (ImGui.MenuItem("Paste", "Ctrl+V", false, clip.Length > 0))
+            ReplaceRange(s, e, clip.Replace("\r\n", "\n").Replace('\r', '\n'));
+        if (ImGui.MenuItem("Select all", "Ctrl+A", false, Logical(input).Length > 0))
+        {
+            pendingSelectAll = true;
+            refocusInput = true;
+        }
+    }
+
+    /// <summary>Replaces part of the box's text (raw indices) and puts the cursor after it.</summary>
+    private void ReplaceRange(int start, int end, string text)
+    {
+        var before = Logical(input[..start]);
+        var after = Logical(input[end..]);
+        var logical = before + text + after;
+        input = Wrap(logical);
+        lastHardBreaks = SoftWrap.HardBreaks(logical);
+        pendingCursorAt = SoftWrap.MapCursor(input, before.Length + text.Length);
+        ImGuiP.ClearActiveID();
+        refocusInput = true;
+    }
+
+    /// <summary>Copies from the box include its soft line wraps; take them back out.</summary>
+    private static void CleanClipboard()
+    {
+        try
+        {
+            var clip = ImGui.GetClipboardText();
+            if (!string.IsNullOrEmpty(clip) && clip.Contains(SoftWrap.Break))
+                ImGui.SetClipboardText(SoftWrap.Logical(clip));
+        }
+        catch
+        {
+            // clipboard busy: leave it
+        }
     }
 
     private void ReplaceWord(SpellToken target, string replacement)
