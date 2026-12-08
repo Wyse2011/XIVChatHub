@@ -53,6 +53,9 @@ public class Configuration : IPluginConfiguration
     /// <summary>Retainer names by retainer id (remembered, since the game only loads them at a summoning bell).</summary>
     public Dictionary<ulong, string> RetainerNames { get; set; } = new();
 
+    /// <summary>The Notebook: your own notes and saved commands.</summary>
+    public List<Note> Notes { get; set; } = new();
+
     /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
     public bool ShowInGpose { get; set; } = true;
 
@@ -233,3 +236,14 @@ public enum WhisperLabelMode
     Nickname,
 }
 
+
+/// <summary>One page in the Notebook.</summary>
+public sealed class Note
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Title { get; set; } = "New note";
+    /// <summary>Optional heading it's filed under (a partner's name, "Triggers"…).</summary>
+    public string Group { get; set; } = "";
+    public string Text { get; set; } = "";
+    public bool Pinned { get; set; }
+}

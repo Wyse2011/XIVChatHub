@@ -556,7 +556,7 @@ public sealed unsafe class ChatWindow : Window
     private float FooterHeight()
     {
         var rows = (int)Math.Ceiling(FooterButtons / (float)Math.Min(FooterButtons, FooterColumns));
-        return GuideRowHeight + 8f + rows * FooterIcon + (rows - 1) * FooterGap + 16f;
+        return (GuideRowHeight + 6f) * 2 + 2f + rows * FooterIcon + (rows - 1) * FooterGap + 16f;
     }
 
     /// <summary>Move · Lock · Settings · Help · Close, anchored to the bottom-left of the window.</summary>
@@ -569,10 +569,11 @@ public sealed unsafe class ChatWindow : Window
 
         // Command Guide: every command and text tag, by category.
         DrawGuideButton(p + new Vector2(6f, 8f), new Vector2(RailWidth - 12f, GuideRowHeight));
+        DrawNotesButton(p + new Vector2(6f, 8f + GuideRowHeight + 6f), new Vector2(RailWidth - 12f, GuideRowHeight));
 
         var cols = Math.Min(FooterButtons, FooterColumns);
         var rowW = cols * FooterIcon + (cols - 1) * FooterGap;
-        var origin = p + new Vector2((RailWidth - rowW) / 2f, 8f + GuideRowHeight + 8f);
+        var origin = p + new Vector2((RailWidth - rowW) / 2f, 8f + (GuideRowHeight + 6f) * 2 + 2f);
 
         Vector2 Slot(int i) => origin + new Vector2(i % cols * (FooterIcon + FooterGap), i / cols * (FooterIcon + FooterGap));
 
@@ -613,6 +614,54 @@ public sealed unsafe class ChatWindow : Window
             IsOpen = false;
 
         ImGui.SetCursorScreenPos(p + new Vector2(0, height));
+    }
+
+    private void DrawNotesButton(Vector2 pos, Vector2 size)
+    {
+        if (DrawFooterWideButton("##notes", pos, size, FontAwesomeIcon.StickyNote, WideRail ? "Notebook" : "Notes",
+                plugin.NotesWindow.IsOpen,
+                "Notebook: your own notes and saved commands (triggers, partner notes…). Click a line to use it."))
+            plugin.NotesWindow.Toggle();
+    }
+
+    private bool DrawFooterWideButton(string id, Vector2 pos, Vector2 size, FontAwesomeIcon fa, string label, bool open, string tip)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        ImGui.SetCursorScreenPos(pos);
+        var clicked = ImGui.InvisibleButton(id, size);
+        var hovered = ImGui.IsItemHovered();
+        var fill = open ? T.ActionButton : hovered ? T.ButtonIdle with { W = 1f } : T.ButtonIdle with { W = T.ButtonIdle.W * 0.6f };
+        dl.AddRectFilled(pos, pos + size, U32(fill), 6f);
+        var col = open ? ReadableOn(T.ActionButton) : hovered ? T.HeaderText : T.ActionButton;
+        string icon;
+        Vector2 iconSize;
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+        {
+            icon = fa.ToIconString();
+            iconSize = ImGui.CalcTextSize(icon);
+        }
+        var labelSize = ImGui.CalcTextSize(label);
+        var showLabel = iconSize.X + 6f + labelSize.X <= size.X - 8f;
+        var total = showLabel ? iconSize.X + 6f + labelSize.X : iconSize.X;
+        var x = pos.X + (size.X - total) / 2f;
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+            Txt(dl, new Vector2(x, pos.Y + (size.Y - iconSize.Y) / 2f), col, icon);
+        if (showLabel)
+            Txt(dl, new Vector2(x + iconSize.X + 6f, pos.Y + (size.Y - labelSize.Y) / 2f), col, label);
+        if (hovered)
+            ImGui.SetTooltip(tip);
+        return clicked;
+    }
+
+    /// <summary>Puts a whole line from the Notebook into the message box (replacing what's there).</summary>
+    public void SetInputText(string text)
+    {
+        input = text;
+        dismissedQuery = text;
+        ClearPost();
+        ImGuiP.ClearActiveID();
+        IsOpen = true;
+        refocusInput = true;
     }
 
     private void DrawGuideButton(Vector2 pos, Vector2 size)

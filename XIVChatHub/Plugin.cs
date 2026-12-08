@@ -53,6 +53,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public ChatWindow ChatWindow { get; }
     public SettingsWindow SettingsWindow { get; }
     public CommandGuideWindow GuideWindow { get; }
+    public NotesWindow NotesWindow { get; }
     public HelpWindow HelpWindow { get; }
 
     public Plugin()
@@ -71,15 +72,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
         ChatWindow = new ChatWindow(this);
         SettingsWindow = new SettingsWindow(this);
         GuideWindow = new CommandGuideWindow(this);
+        NotesWindow = new NotesWindow(this);
         HelpWindow = new HelpWindow(this);
         WindowSystem.AddWindow(ChatWindow);
         WindowSystem.AddWindow(SettingsWindow);
         WindowSystem.AddWindow(GuideWindow);
+        WindowSystem.AddWindow(NotesWindow);
         WindowSystem.AddWindow(HelpWindow);
 
         CommandManager.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history. \"/xivchathub lock\" / \"unlock\" locks the window in place. \"/xivchathub guide\" opens the Command Guide. \"/xivchathub help\" shows how everything works.",
+            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history. \"/xivchathub lock\" / \"unlock\" locks the window in place. \"/xivchathub guide\" opens the Command Guide. \"/xivchathub notes\" opens your Notebook. \"/xivchathub help\" shows how everything works.",
         });
         CommandManager.AddHandler(ShortCommand, new CommandInfo(OnCommand)
         {
@@ -150,6 +153,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (a.Equals("guide", StringComparison.OrdinalIgnoreCase))
         {
             GuideWindow.Toggle();
+            return;
+        }
+
+        if (a.Equals("notes", StringComparison.OrdinalIgnoreCase) || a.Equals("notebook", StringComparison.OrdinalIgnoreCase))
+        {
+            NotesWindow.Toggle();
             return;
         }
 
