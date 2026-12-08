@@ -191,6 +191,9 @@ public sealed unsafe class ChatWindow : Window
         ImGui.PushStyleColor(ImGuiCol.WindowBg, T.MainBackground);
     }
 
+    /// <summary>Not before you're in the game and its chat log has shown up.</summary>
+    public override bool DrawConditions() => plugin.ChatReady;
+
     public override void PostDraw()
     {
         ImGui.PopStyleColor();
@@ -2221,6 +2224,19 @@ public sealed unsafe class ChatWindow : Window
             return;
         }
 
+        // /cl (/clearlog): empty XIVChatHub too, then let the game clear its own log.
+        if (text.Equals("/cl", StringComparison.OrdinalIgnoreCase) || text.Equals("/clearlog", StringComparison.OrdinalIgnoreCase))
+        {
+            RecordHistory(text);
+            Store.ClearMessages();
+            foreach (var padCfg in Config.Pads)
+                plugin.Pads.MarkRead(padCfg.Id);
+            plugin.Send("/clearlog");
+            ClearPost();
+            input = "";
+            return;
+        }
+
         // "/s", "/fc", "/p"… on their own switch channel, like the game's chat box.
         if (CommandChannels.TryGetValue(text, out var switchTo))
         {
@@ -2356,7 +2372,9 @@ public sealed unsafe class ChatWindow : Window
 
     private readonly List<string> sentHistory = new();
     private int historyIndex = -1;       // which one is in the box; -1 = not browsing
-    private string? historyShown;        // the text we put there (typing anything stops browsing)
+    private string? historyShown;        // the text we put there
+    private bool editedSinceRecall;      // you typed/deleted since the last recall: stop browsing
+    private const int HistoryLimit = 10;
     private string? historyReplace;      // waiting to be swapped into the box
 
     /// <summary>Remembers what you sent, like the game's chat box does.</summary>
@@ -2371,7 +2389,7 @@ public sealed unsafe class ChatWindow : Window
             return;
         sentHistory.Remove(text);
         sentHistory.Add(text);
-        if (sentHistory.Count > 100)
+        while (sentHistory.Count > HistoryLimit)
             sentHistory.RemoveAt(0);
     }
 
@@ -2389,9 +2407,12 @@ public sealed unsafe class ChatWindow : Window
             return;
 
         var current = Logical(input).Trim();
-        var browsing = historyIndex >= 0 && current == historyShown;
-        if (!browsing)
+        // Still browsing as long as you haven't typed or deleted anything since the last recall.
+        var browsing = historyIndex >= 0 && !editedSinceRecall && historyReplace == null;
+        if (!browsing && historyReplace == null)
             historyIndex = -1;
+        if (historyReplace != null)
+            return; // the last recall hasn't reached the box yet
 
         if (ImGui.IsKeyPressed(ImGuiKey.UpArrow) && (current.Length == 0 || browsing))
         {
@@ -2410,6 +2431,7 @@ public sealed unsafe class ChatWindow : Window
                 historyIndex = -1;
                 historyShown = null;
                 historyReplace = "";
+                editedSinceRecall = false;
             }
         }
     }
@@ -2420,6 +2442,7 @@ public sealed unsafe class ChatWindow : Window
         inputError = null;
         historyShown = text;
         historyReplace = text;
+        editedSinceRecall = false;
     }
 
     // ------------------------------------------------------------------ drafts
@@ -2984,11 +3007,13 @@ public sealed unsafe class ChatWindow : Window
         switch (data.EventFlag)
         {
             case ImGuiInputTextFlags.CallbackCharFilter:
+                editedSinceRecall = true;
                 lock (recentChars)
                     recentChars.Enqueue(((char)data.EventChar, Environment.TickCount64));
                 return 0; // keep the character
 
             case ImGuiInputTextFlags.CallbackEdit:
+                editedSinceRecall = true;
                 RewrapBuffer(data, afterEdit: true);
                 break;
 

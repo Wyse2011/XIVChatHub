@@ -271,6 +271,26 @@ public sealed class ChatStore
     }
 
     /// <summary>Empties every channel and drops unpinned whisper tabs.</summary>
+    /// <summary>/cl: empties every channel, whisper and pad, but keeps all the buttons.</summary>
+    public void ClearMessages()
+    {
+        lock (Lock)
+        {
+            foreach (var id in channels.Keys)
+            {
+                channels[id].Clear();
+                unread[id] = 0;
+                mentions[id] = 0;
+            }
+            PlayerLines.Clear();
+            foreach (var t in WhisperOrder)
+            {
+                t.Messages.Clear();
+                t.Unread = 0;
+            }
+        }
+    }
+
     public void ClearAll()
     {
         lock (Lock)
@@ -281,6 +301,7 @@ public sealed class ChatStore
                 unread[id] = 0;
                 mentions[id] = 0;
             }
+            PlayerLines.Clear();
 
             foreach (var t in WhisperOrder.ToArray())
             {

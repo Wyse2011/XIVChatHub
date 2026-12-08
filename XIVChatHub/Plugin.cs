@@ -25,6 +25,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     [PluginService] internal static IPlayerState PlayerState { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
+    [PluginService] internal static IObjectTable ObjectTable { get; private set; } = null!;
     [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;
     [PluginService] internal static IUnlockState UnlockState { get; private set; } = null!;
     [PluginService] internal static ITargetManager TargetManager { get; private set; } = null!;
@@ -105,19 +106,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         ChatWindow.IsOpen = Config.OpenOnLoad;
 
-        // First time: show how everything works.
-        if (!Config.HelpShown)
-        {
-            HelpWindow.IsOpen = true;
-            Config.HelpShown = true;
-            Config.Save();
-        }
         ApplyGposeVisibility();
     }
 
     public void Dispose()
     {
         Framework.Update -= OnFrameworkUpdate;
+        // Give the game its chat log back (unloading, updating or disabling the plugin).
+        try { RestoreVanillaChat(); } catch { /* the game may already be closing */ }
         UnlockState.Unlock -= OnUnlock;
         ClientState.Login -= Commands.Invalidate;
         ChatGui.ChatMessage -= OnChatMessage;
@@ -569,16 +565,56 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     // ---------------------------------------------------------------- vanilla chat visibility
 
+    /// <summary>
+    /// True once you're in the game and its chat log has appeared (not on the title screen,
+    /// character select or the first loading screen). XIVChatHub only shows from then on.
+    /// </summary>
+    public bool ChatReady { get; private set; }
+    private long inWorldSince = -1;
+
+    private void UpdateChatReady()
+    {
+        if (!ClientState.IsLoggedIn || ObjectTable.LocalPlayer == null)
+        {
+            inWorldSince = -1;
+            // Back at the title screen / character select: wait for the chat log again.
+            if (!ClientState.IsLoggedIn)
+                ChatReady = false;
+            return;
+        }
+        if (ChatReady)
+            return;
+
+        // Safety net: if the chat log stays hidden (another plugin hides it, say), show anyway
+        // a few seconds after your character is in the world.
+        var now = Environment.TickCount64;
+        if (inWorldSince < 0) inWorldSince = now;
+        var chatLog = (AtkUnitBase*)GameGui.GetAddonByName("ChatLog").Address;
+        var chatShown = chatLog != null && (chatLog->IsVisible || hiddenByUs.Contains("ChatLog"));
+        if (!chatShown && now - inWorldSince < 5000)
+            return;
+
+        ChatReady = true;
+        // First time: show how everything works (now that there's something to see).
+        if (!Config.HelpShown)
+        {
+            HelpWindow.IsOpen = true;
+            Config.HelpShown = true;
+            Config.Save();
+        }
+    }
+
     private void OnFrameworkUpdate(IFramework framework)
     {
+        UpdateChatReady();
         Pads.Update(); // who you're targeting, for pads that follow your target
 
         // Enter, "/" or Reply would open the game's chat box: type in XIVChatHub instead whenever
         // it's your chat (its window is open, or the game's chat is hidden).
-        if (Config.EnterOpensChatHub && ClientState.IsLoggedIn && (Config.HideVanillaChat || ChatWindow.IsOpen))
+        if (Config.EnterOpensChatHub && ChatReady && (Config.HideVanillaChat || ChatWindow.IsOpen))
             TakeOverGameChatInput();
 
-        var shouldHide = Config.HideVanillaChat && ChatWindow.IsOpen && ClientState.IsLoggedIn;
+        var shouldHide = Config.HideVanillaChat && ChatWindow.IsOpen && ChatReady;
         if (shouldHide)
             HideVanillaChat();
         else if (hiddenByUs.Count > 0)
