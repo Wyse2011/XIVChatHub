@@ -95,6 +95,9 @@ public sealed class SettingsWindow : Window
              "chat box, XIVChatHub takes the typing instead, including a \"/\" you just pressed.");
         changed |= Checkbox("Suggest commands as I type \"/\"", c.CommandAutocomplete, v => c.CommandAutocomplete = v);
         changed |= Checkbox("Make web links clickable (opens your browser)", c.ClickableLinks, v => c.ClickableLinks = v);
+        changed |= Checkbox("In ALL, clicking a name sends them tells from ALL", c.ClickNameTellsInAll, v => c.ClickNameTellsInAll = v);
+        Help("So you can whisper someone and still see everything. Untick to open their whisper tab instead. " +
+             "You can also type \"/t First Last\" in ALL. /s, /p, /fc… or the Stop button go back to normal.");
         Help("Links are underlined; hover to see the full address before clicking. Shift+click copies it instead.");
         Help("Game commands and commands from your installed plugins, with what each one does.");
 

@@ -164,6 +164,26 @@ public sealed unsafe class ChatWindow : Window
         }
     }
 
+    // ALL can be set to send tells to one person (like the game's tell channel), so you can
+    // whisper while still seeing everything.
+    private string? allTellTarget;
+
+    /// <summary>Send tells to this person from ALL (switches to ALL if needed).</summary>
+    public void TellFromAll(string key)
+    {
+        allTellTarget = key;
+        if (Store.Selected.Channel != ChannelId.General)
+            Store.Select(ViewKey.Of(ChannelId.General));
+        IsOpen = true;
+        refocusInput = true;
+    }
+
+    private static string ShortName(string key)
+    {
+        var at = key.IndexOf('@');
+        return at < 0 ? key : key[..at];
+    }
+
     public void OpenWhisper(string key)
     {
         var t = Store.GetOrCreateThread(key);
@@ -1388,10 +1408,15 @@ public sealed unsafe class ChatWindow : Window
         else
         {
             WithOutline(pc, () => Label(pc?.Color ?? channelColor, e.Sender, exact: pc != null));
+            var inAll = Store.Selected.Channel == ChannelId.General && Config.ClickNameTellsInAll;
             if (ImGui.IsItemClicked(ImGuiMouseButton.Left) && !suggestionsHovered && !string.IsNullOrEmpty(e.SenderWorld))
-                OpenWhisper($"{e.Sender}@{e.SenderWorld}");
+            {
+                if (inAll) TellFromAll($"{e.Sender}@{e.SenderWorld}");
+                else OpenWhisper($"{e.Sender}@{e.SenderWorld}");
+            }
             if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(e.SenderWorld))
-                ImGui.SetTooltip($"{e.Sender} · {e.SenderWorld}\nClick to whisper · right-click for options");
+                ImGui.SetTooltip($"{e.Sender} · {e.SenderWorld}\n" +
+                                 (inAll ? "Click to send them tells from here (ALL)" : "Click to whisper") + " · right-click for options");
             MessageContextMenu(e);
         }
 
@@ -1829,8 +1854,10 @@ public sealed unsafe class ChatWindow : Window
                 ImGui.SetClipboardText(e.Text);
             if (!string.IsNullOrEmpty(e.Sender) && ImGui.MenuItem("Copy name"))
                 ImGui.SetClipboardText(e.Sender);
-            if (hasPerson && !string.IsNullOrEmpty(e.SenderWorld) && ImGui.MenuItem($"Whisper {e.Sender}"))
+            if (hasPerson && !string.IsNullOrEmpty(e.SenderWorld) && ImGui.MenuItem($"Whisper {e.Sender} (open their tab)"))
                 OpenWhisper($"{e.Sender}@{e.SenderWorld}");
+            if (hasPerson && !string.IsNullOrEmpty(e.SenderWorld) && ImGui.MenuItem($"Tell {e.Sender} from ALL"))
+                TellFromAll($"{e.Sender}@{e.SenderWorld}");
             if (hasPerson && ImGui.BeginMenu($"Colour for {e.Sender}"))
             {
                 PlayerColorEditor(e.Sender, e.SenderWorld);
@@ -2112,6 +2139,7 @@ public sealed unsafe class ChatWindow : Window
 
         if (pad != null) return (PadSendPrefix(pad), text, true, "");
         if (thread != null) return ($"/tell {thread.Key} ", text, true, "");
+        if (def?.Id == ChannelId.General && allTellTarget != null) return ($"/tell {allTellTarget} ", text, true, "");
         if (def?.SendPrefix != null) return (def.SendPrefix, text, true, "");
         return null;
     }
@@ -2132,7 +2160,8 @@ public sealed unsafe class ChatWindow : Window
             : "This chat can't be sent while in GPose";
         else if (pad != null) hint = $"Message ({PadSendLabel(pad)}) from {pad.Name}";
         else if (thread != null) hint = $"Message @{thread.Name}";
-        else if (def!.Id == ChannelId.General) hint = GameActiveChannelHint();
+        else if (def!.Id == ChannelId.General && allTellTarget != null) hint = $"Tell @{ShortName(allTellTarget)} (from ALL)";
+        else if (def.Id == ChannelId.General) hint = GameActiveChannelHint();
         else if (def.SendPrefix != null) hint = $"Message #{def.Name.ToLowerInvariant().Replace(' ', '-')}";
         else hint = "You can't send messages here — type a /command or pick another channel";
 
@@ -2165,7 +2194,14 @@ public sealed unsafe class ChatWindow : Window
                 previewParts = parts;
             }
         }
-        if (barText == null)
+        var showStopTell = false;
+        if (barText == null && def?.Id == ChannelId.General && thread == null && pad == null && allTellTarget != null)
+        {
+            barText = $"Sending tells to {allTellTarget} from ALL. /s, /p, /fc… or Stop to go back.";
+            barColor = T.TellColor;
+            showStopTell = true;
+        }
+        if (barText == null || showStopTell)
             inputError = null;
         barVisible = barText != null;
 
@@ -2185,6 +2221,15 @@ public sealed unsafe class ChatWindow : Window
                 }
                 ImGui.PopTextWrapPos();
                 ImGui.EndTooltip();
+            }
+            if (showStopTell)
+            {
+                ImGui.SameLine(0, 12);
+                if (ImGui.SmallButton("Stop"))
+                {
+                    allTellTarget = null;
+                    refocusInput = true;
+                }
             }
             if (showCancel)
             {
@@ -2233,6 +2278,10 @@ public sealed unsafe class ChatWindow : Window
 
         UpdateSuggestions();
         HandleHistoryKeys();
+        // Esc in an empty box while telling from ALL: back to the normal channel.
+        if (IsTyping && allTellTarget != null && suggestions.Count == 0 && Logical(input).Length == 0 &&
+            ImGui.IsKeyPressed(ImGuiKey.Escape))
+            allTellTarget = null;
 
         // Shift+Enter makes a new line too (ImGui only knows Ctrl+Enter).
         var io = ImGui.GetIO();
@@ -2337,9 +2386,21 @@ public sealed unsafe class ChatWindow : Window
             return;
         }
 
+        // "/t First Last" (or Name@World) with no message: tell that person from here.
+        if (BareTellTarget(text) is { } tellKey)
+        {
+            RecordHistory(text);
+            if (view.Channel == ChannelId.General) TellFromAll(tellKey);
+            else OpenWhisper(tellKey);
+            ClearPost();
+            input = "";
+            return;
+        }
+
         // "/s", "/fc", "/p"… on their own switch channel, like the game's chat box.
         if (CommandChannels.TryGetValue(text, out var switchTo))
         {
+            allTellTarget = null;
             RecordHistory(text);
             SwitchChannel(switchTo, view);
             ClearPost();
@@ -3401,6 +3462,22 @@ public sealed unsafe class ChatWindow : Window
         return d;
     }
 
+    /// <summary>"/t First Last", "/tell Name@World" with nothing after the name → that person's key.</summary>
+    private static string? BareTellTarget(string text)
+    {
+        var space = text.IndexOf(' ');
+        if (space < 0) return null;
+        var cmd = text[..space].ToLowerInvariant();
+        if (cmd is not ("/t" or "/tell")) return null;
+        var rest = text[(space + 1)..].Trim();
+        if (rest.Length == 0 || rest.StartsWith('<')) return null;
+        var words = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // Character names are always two words; a world may follow with "@".
+        if (words.Length != 2) return null;
+        if (words[0].Contains('@')) return null;
+        return Plugin.NormalizeTellTarget(rest);
+    }
+
     /// <summary>
     /// A bare channel command was entered. In ALL this changes the game's active channel (what ALL
     /// sends to); anywhere else it opens that channel's own view.
@@ -3477,6 +3554,8 @@ public sealed unsafe class ChatWindow : Window
         if (def.Id != ChannelId.General)
             return T.ChannelColor(def.Id);
 
+        if (allTellTarget != null)
+            return T.TellColor;
         // ALL sends to the game's active channel, so match that.
         return GameActiveChannelColor() ?? T.InputText;
     }

@@ -56,6 +56,9 @@ public class Configuration : IPluginConfiguration
     /// <summary>The Notebook: your own notes and saved commands.</summary>
     public List<Note> Notes { get; set; } = new();
 
+    /// <summary>In ALL, clicking someone's name sends them tells from ALL (instead of opening their tab).</summary>
+    public bool ClickNameTellsInAll { get; set; } = true;
+
     /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
     public bool ShowInGpose { get; set; } = true;
 
