@@ -619,19 +619,6 @@ public sealed unsafe class ChatWindow : Window
 
             DrawPadButtons();
 
-            RailSeparator();
-
-            if (RailIconButton("newdm", FontAwesomeIcon.Plus, "New whisper", "Start a whisper"))
-            {
-                newWhisperTarget = string.Empty;
-                ImGui.OpenPopup("##newdm");
-            }
-            DrawNewWhisperPopup();
-
-            if (RailIconButton("newpad", FontAwesomeIcon.UserFriends, "New pad",
-                    "New pad: follow a group of people and see everything they say (adds your current target)"))
-                NewPadFromTarget();
-
         }
     }
 
@@ -652,7 +639,7 @@ public sealed unsafe class ChatWindow : Window
         if (Config.FooterCollapsed)
             return FooterToggleHeight + 6f;
         var rows = (int)Math.Ceiling(FooterButtons / (float)Math.Min(FooterButtons, FooterColumns));
-        return FooterToggleHeight + (GuideRowHeight + 6f) * 2 + 2f + rows * FooterIcon + (rows - 1) * FooterGap + 16f;
+        return FooterToggleHeight + (GuideRowHeight + 6f) * 4 + 8f + rows * FooterIcon + (rows - 1) * FooterGap + 16f;
     }
 
     /// <summary>The little arrow strip at the top of the footer: hide / show the buttons below it.</summary>
@@ -687,6 +674,7 @@ public sealed unsafe class ChatWindow : Window
     {
         var dl = ImGui.GetWindowDrawList();
         var p = ImGui.GetCursorScreenPos();
+        var footerStart = p;
         dl.AddRectFilled(p, p + new Vector2(RailWidth, height), U32(T.HeaderBackground with { W = 1f }));
         dl.AddLine(p, p + new Vector2(RailWidth, 0), U32(T.Divider), 1f);
 
@@ -697,6 +685,25 @@ public sealed unsafe class ChatWindow : Window
             return;
         }
         p += new Vector2(0, FooterToggleHeight);
+
+        // New whisper / New pad.
+        var rowSize = new Vector2(RailWidth - 12f, GuideRowHeight);
+        if (DrawFooterWideButton("##newdm_f", p + new Vector2(6f, 4f), rowSize, FontAwesomeIcon.Plus, WideRail ? "New whisper" : "Whisper",
+                false, "Start a whisper"))
+        {
+            newWhisperTarget = string.Empty;
+            ImGui.OpenPopup("##newdm");
+        }
+        DrawNewWhisperPopup();
+        if (DrawFooterWideButton("##newpad_f", p + new Vector2(6f, 4f + GuideRowHeight + 6f), rowSize, FontAwesomeIcon.UserFriends,
+                WideRail ? "New pad" : "Pad", false,
+                "New pad: follow a group of people and see everything they say (adds your current target)"))
+            NewPadFromTarget();
+
+        // A thin line between the "new" buttons and the tools.
+        var lineY = p.Y + 4f + (GuideRowHeight + 6f) * 2 + 1f;
+        dl.AddLine(new Vector2(p.X + 10f, lineY), new Vector2(p.X + RailWidth - 10f, lineY), U32(T.Divider), 1f);
+        p += new Vector2(0, (GuideRowHeight + 6f) * 2 + 6f);
 
         // Command Guide: every command and text tag, by category.
         DrawGuideButton(p + new Vector2(6f, 8f), new Vector2(RailWidth - 12f, GuideRowHeight));
@@ -744,7 +751,7 @@ public sealed unsafe class ChatWindow : Window
         if (FooterButton("close", Slot(4), FontAwesomeIcon.Times, "Close XIVChatHub (reopen with /xivchathub)").Clicked)
             IsOpen = false;
 
-        ImGui.SetCursorScreenPos(p + new Vector2(0, height - FooterToggleHeight));
+        ImGui.SetCursorScreenPos(footerStart + new Vector2(0, height));
     }
 
     private void DrawNotesButton(Vector2 pos, Vector2 size)
