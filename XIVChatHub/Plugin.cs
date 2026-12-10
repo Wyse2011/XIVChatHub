@@ -164,6 +164,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
         }
 
+        if (a.Equals("stats", StringComparison.OrdinalIgnoreCase))
+        {
+            PrintStats();
+            return;
+        }
+
         if (a.Equals("next", StringComparison.OrdinalIgnoreCase) || a.Equals("prev", StringComparison.OrdinalIgnoreCase))
         {
             ChatWindow.CycleView(a.Equals("next", StringComparison.OrdinalIgnoreCase) ? 1 : -1);
@@ -443,6 +449,24 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             Log.Warning(ex, "Couldn't reopen the last chat");
         }
+    }
+
+    /// <summary>"/xivchathub stats": what's stored where (to check history loading).</summary>
+    private void PrintStats()
+    {
+        lock (Store.Lock)
+        {
+            var perChannel = Channels.All.Select(d => (d.Name, Count: Store.Messages(d.Id).Count)).Where(x => x.Count > 0)
+                                     .Select(x => $"{x.Name} {x.Count}");
+            ChatGui.Print($"[XIVChatHub] Channels: {string.Join(", ", perChannel)}");
+            var tells = Store.WhisperOrder.Sum(t => t.Messages.Count);
+            ChatGui.Print($"[XIVChatHub] Whispers: {Store.WhisperOrder.Count} conversations, {tells} lines. Pads see {Store.PlayerLines.Count} player lines.");
+            var byType = Store.Everything.GroupBy(e => (int)e.Type).OrderByDescending(g => g.Count()).Take(10)
+                              .Select(g => $"{(Enum.IsDefined(typeof(XivChatType), (ushort)g.Key) ? ((XivChatType)g.Key).ToString() : "type " + g.Key)} {g.Count()}");
+            ChatGui.Print($"[XIVChatHub] Everything ({Store.Everything.Count}): {string.Join(", ", byType)}");
+        }
+        var (inLog, loaded, skipped) = lastHistoryReport;
+        ChatGui.Print($"[XIVChatHub] Game log at last load: {inLog} lines, {loaded} added, {skipped} unreadable.");
     }
 
     public ChatArchive Archive { get; } = new();
