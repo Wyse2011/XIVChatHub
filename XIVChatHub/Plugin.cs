@@ -725,7 +725,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     Close(pos);
                     break;
             }
-            if (p is IconPayload icon)
+            if (p is IconPayload { Icon: BitmapFontIcon.CrossWorld })
+            {
+                // The game's cross-world mark between a name and its world: it's in our font as a character.
+                var mark = ((char)SeIconChar.CrossWorld).ToString();
+                text.Append(mark);
+                pos += mark.Length;
+            }
+            else if (p is IconPayload icon)
             {
                 (links ??= []).Add(new GameLink { Start = pos, Length = IconSpace.Length, Kind = GameLinkKind.Icon, IconId = (uint)icon.Icon });
                 text.Append(IconSpace);

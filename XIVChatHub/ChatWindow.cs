@@ -1918,9 +1918,12 @@ public sealed unsafe class ChatWindow : Window
         // Game links (items, players, map flags…) win over everything; each gets its own kind so
         // the drawing knows which link a piece belongs to.
         if (items != null)
+            for (var pass = 0; pass < 2; pass++)
             for (var li = 0; li < items.Count && li < 230; li++)
             {
                 var it = items[li];
+                // Icons go last so a link around them (a player name) can't paint over them.
+                if ((it.Kind == GameLinkKind.Icon) != (pass == 1)) continue;
                 for (var k = Math.Max(0, it.Start); k < Math.Min(text.Length, it.Start + it.Length); k++)
                 {
                     // Game colours only tint plain words; links and alert words keep their look.
