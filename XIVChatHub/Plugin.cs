@@ -275,7 +275,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
             whisperKey = string.IsNullOrEmpty(senderWorld) ? senderName : $"{senderName}@{senderWorld}";
         }
 
-        var links = FindLinks(messageSe, out var shownText);
+        // Links, icons and colours are extras: if anything about them fails, keep the plain line.
+        IReadOnlyList<GameLink> links;
+        string shownText;
+        try
+        {
+            links = FindLinks(messageSe, out shownText);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Couldn't read links in a chat line");
+            links = [];
+            shownText = messageSe.TextValue;
+        }
         var entry = new ChatEntry
         {
             Time = time,
@@ -434,6 +446,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     public ChatArchive Archive { get; } = new();
+    private (int InLog, int Loaded, int Skipped) lastHistoryReport;
     private bool replayingArchive;
     private bool chatRestored;
 
@@ -454,10 +467,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
         chatRestored = true;
 
         long after = 0;
+        var savedCount = 0;
         if (Config.KeepChatBetweenSessions)
         {
             Archive.Max = Math.Max(500, Config.MaxMessagesPerChannel * 10);
             var saved = Archive.Load(who);
+            savedCount = saved.Count;
             replayingArchive = true;
             try
             {
@@ -485,6 +500,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (Config.LoadGameHistory)
             LoadGameHistory(after);
         Store.SortByTime();
+
+        // Say what came back, so it's obvious if something didn't.
+        var (inLog, loadedFromGame, skipped) = lastHistoryReport;
+        Log.Information($"Chat restored: {savedCount} saved lines, {loadedFromGame} from the game's log ({inLog} there, {skipped} skipped)");
+        if (skipped > 0)
+            ChatGui.PrintError($"[XIVChatHub] {skipped} older chat lines couldn't be read (details in /xllog).");
     }
 
     private void OnLogout(int type, int code)
@@ -501,6 +522,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         var count = (int)logModule->GetLogMessageCount();
         var loaded = 0;
+        var skipped = 0;
         for (var i = 0; i < count; i++)
         {
             try
@@ -522,11 +544,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
             catch (Exception ex)
             {
-                Log.Warning(ex, $"Skipped chat history line {i}");
+                skipped++;
+                if (skipped <= 5) Log.Warning(ex, $"Skipped chat history line {i}");
             }
         }
 
-        Log.Information($"Loaded {loaded} chat lines from the game's log");
+        Log.Information($"Loaded {loaded} chat lines from the game's log ({count} in the log, {skipped} skipped)");
+        lastHistoryReport = (count, loaded, skipped);
         return loaded;
     }
 
@@ -569,6 +593,23 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     /// <summary>Space kept in the text where a game icon is drawn.</summary>
     public const string IconSpace = "\u00A0\u00A0\u00A0\u00A0";
+
+    /// <summary>The game's colour for a coloured-text marker, or null if it can't be looked up.</summary>
+    private static System.Numerics.Vector4? SafeColor(UIForegroundPayload fg)
+    {
+        try
+        {
+            var row = DataManager.GetExcelSheet<Lumina.Excel.Sheets.UIColor>().GetRowOrDefault(fg.ColorKey);
+            if (row is not { } r) return null;
+            var rgba = r.Dark; // the colour the game uses on its dark UI
+            return new System.Numerics.Vector4(((rgba >> 24) & 0xFF) / 255f, ((rgba >> 16) & 0xFF) / 255f,
+                                               ((rgba >> 8) & 0xFF) / 255f, 1f);
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     private static IReadOnlyList<GameLink> FindLinks(SeString se, out string shownText)
     {
@@ -628,10 +669,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
                             (links ??= []).Add(new GameLink { Start = ustart, Length = pos - ustart, Kind = GameLinkKind.Color, Color = under });
                         colorStack.Push((under, pos));
                     }
-                    var rgba = fg.RGBA;
-                    var col = new System.Numerics.Vector4(((rgba >> 24) & 0xFF) / 255f, ((rgba >> 16) & 0xFF) / 255f,
-                                                          ((rgba >> 8) & 0xFF) / 255f, 1f);
-                    colorStack.Push((col, pos));
+                    if (SafeColor(fg) is { } col)
+                        colorStack.Push((col, pos));
                 }
                 else
                 {
