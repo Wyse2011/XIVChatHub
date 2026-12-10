@@ -24,6 +24,17 @@ public static unsafe class GameWindows
             return result;
 
         var origin = ImGui.GetMainViewport().Pos;
+
+        // The game's item tooltip (opened from an item link in our chat) must show over the chat too.
+        foreach (var name in new[] { "ItemDetail", "ActionDetail" })
+        {
+            var tip = (AtkUnitBase*)Plugin.GameGui.GetAddonByName(name).Address;
+            if (tip == null || !tip->IsVisible || tip->RootNode == null) continue;
+            var ta = origin + new Vector2(tip->X, tip->Y);
+            var tb = ta + new Vector2(tip->GetScaledWidth(true), tip->GetScaledHeight(true));
+            if (ta.X < max.X && tb.X > min.X && ta.Y < max.Y && tb.Y > min.Y)
+                result.Add((ta, tb, name));
+        }
         ref var list = ref stage->RaptureAtkUnitManager->AtkUnitManager.FocusedUnitsList;
         var count = Math.Min((int)list.Count, list.Entries.Length);
         for (var i = 0; i < count; i++)

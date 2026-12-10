@@ -17,6 +17,13 @@ namespace XIVChatHub;
 public static unsafe class GameLinks
 {
     private static uint tooltipItem;
+    private static long tooltipShownTick;
+
+    /// <summary>Why the game's tooltip didn't open last time (for the fallback box).</summary>
+    public static string? LastTooltipProblem { get; private set; }
+
+    /// <summary>Milliseconds since we last asked the game to show its tooltip.</summary>
+    public static long MsSinceTooltipRequest => Environment.TickCount64 - tooltipShownTick;
 
     // ------------------------------------------------------------------ item tooltip
 
@@ -26,19 +33,30 @@ public static unsafe class GameLinks
         try
         {
             var agent = AgentItemDetail.Instance();
-            var addon = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("ItemDetail").Address;
-            if (agent == null || addon == null)
+            if (agent == null)
+            {
+                LastTooltipProblem = "the game's item details aren't available";
                 return false;
-            if (tooltipItem == rawItemId && addon->IsVisible)
+            }
+            var addon = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("ItemDetail").Address;
+            if (tooltipItem == rawItemId)
+            {
+                if (addon != null && addon->IsVisible)
+                    PlaceNearMouse(addon);
                 return true;
+            }
 
             agent->DetailKind = DetailKind.ItemId;
             agent->TypeOrId = rawItemId;
+            agent->ItemId = rawItemId;
             agent->Index = 0;
             agent->Flag1 |= 1 << 1;
-            agent->AddonId = addon->Id;
+            if (addon != null)
+                agent->AddonId = addon->Id;
             agent->Show();
             tooltipItem = rawItemId;
+            tooltipShownTick = Environment.TickCount64;
+            LastTooltipProblem = addon == null ? "the game hasn't loaded its item tooltip yet (hover any item in your inventory once)" : null;
             return true;
         }
         catch (Exception ex)
@@ -63,6 +81,20 @@ public static unsafe class GameLinks
         {
             Plugin.Log.Debug(ex, "Couldn't hide the game's item tooltip");
         }
+    }
+
+    /// <summary>Keeps the game's tooltip next to the mouse (it would otherwise open wherever it was last).</summary>
+    private static void PlaceNearMouse(AtkUnitBase* addon)
+    {
+        var mouse = Dalamud.Bindings.ImGui.ImGui.GetMousePos() - Dalamud.Bindings.ImGui.ImGui.GetMainViewport().Pos;
+        var screen = Dalamud.Bindings.ImGui.ImGui.GetMainViewport().Size;
+        var w = addon->GetScaledWidth(true);
+        var h = addon->GetScaledHeight(true);
+        var x = mouse.X + 24f;
+        var y = mouse.Y - h / 2f;
+        if (x + w > screen.X) x = mouse.X - w - 24f;
+        y = Math.Clamp(y, 0f, Math.Max(0f, screen.Y - h));
+        addon->SetPosition((short)x, (short)y);
     }
 
     public static bool ItemTooltipShowing

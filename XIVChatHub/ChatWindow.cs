@@ -2002,6 +2002,21 @@ public sealed unsafe class ChatWindow : Window
 
         if (ImGui.IsRectVisible(origin, origin + size))
         {
+            // A link of several words hovers (and acts) as one.
+            var hoveredLink = -1;
+            if (items != null && ImGui.IsWindowHovered() && !suggestionsHovered)
+                foreach (var (piece, kind, x, line) in layout.Items)
+                {
+                    if (kind < KindLinkBase || kind - KindLinkBase >= items.Count) continue;
+                    if (items[kind - KindLinkBase].Kind is GameLinkKind.Color or GameLinkKind.Icon) continue;
+                    var lp = origin + new Vector2(x, line * lineH);
+                    if (ImGui.IsMouseHoveringRect(lp, lp + new Vector2(ImGui.CalcTextSize(piece, false, -1f).X, lineH)))
+                    {
+                        hoveredLink = kind - KindLinkBase;
+                        break;
+                    }
+                }
+            var linkActed = false;
             foreach (var (piece, kind, x, line) in layout.Items)
             {
                 if (piece.Length == 0 || (char.IsWhiteSpace(piece[0]) && kind != KindAutoTranslate && kind < KindLinkBase))
@@ -2033,7 +2048,9 @@ public sealed unsafe class ChatWindow : Window
                         DrawLinkPiece(dl, p, text, piece, color);
                         break;
                     case >= KindLinkBase when items != null && kind - KindLinkBase < items.Count:
-                        DrawGameLinkPiece(dl, p, piece, color, items[kind - KindLinkBase]);
+                        var isHovered = kind - KindLinkBase == hoveredLink;
+                        DrawGameLinkPiece(dl, p, piece, color, items[kind - KindLinkBase], isHovered, isHovered && !linkActed);
+                        if (isHovered) linkActed = true;
                         break;
                     default:
                         Txt(dl, p, color, piece);
@@ -2100,7 +2117,8 @@ public sealed unsafe class ChatWindow : Window
     private bool itemHoveredThisFrame;
 
     /// <summary>One piece of a game link (item, player, map flag, Party Finder, plugin link…).</summary>
-    private void DrawGameLinkPiece(ImDrawListPtr dl, Vector2 p, string piece, Vector4 color, GameLink link)
+    private void DrawGameLinkPiece(ImDrawListPtr dl, Vector2 p, string piece, Vector4 color, GameLink link,
+                                   bool hovered, bool act)
     {
         if (link.Kind == GameLinkKind.Icon)
         {
@@ -2113,7 +2131,6 @@ public sealed unsafe class ChatWindow : Window
             return;
         }
         var sz = ImGui.CalcTextSize(piece, false, -1f);
-        var hovered = ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(p, p + sz) && !suggestionsHovered;
         var baseCol = link.Kind is GameLinkKind.Map or GameLinkKind.PartyFinder or GameLinkKind.Plugin ? T.LinkColor
                     : link.Kind == GameLinkKind.Item && Config.ItemRarityColors && ItemLocations.RarityColor(link.Id) is { } rc ? rc
                     : color;
@@ -2121,7 +2138,7 @@ public sealed unsafe class ChatWindow : Window
         Txt(dl, p, col, piece);
         if (hovered || link.Kind is GameLinkKind.Map or GameLinkKind.PartyFinder or GameLinkKind.Plugin)
             dl.AddLine(p + new Vector2(0, sz.Y - 1f), p + new Vector2(sz.X, sz.Y - 1f), U32(col with { W = col.W * (hovered ? 1f : 0.5f) }), 1f);
-        if (!hovered)
+        if (!hovered || !act)
             return;
 
         ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
@@ -2132,9 +2149,11 @@ public sealed unsafe class ChatWindow : Window
         {
             case GameLinkKind.Item:
                 itemHoveredThisFrame = true;
-                var native = Config.GameItemTooltip && !ImGui.GetIO().KeyShift && GameLinks.ShowItemTooltip(link.RawId);
-                if (!native)
-                    ItemLocationsTooltip(link);
+                var tried = Config.GameItemTooltip && !ImGui.GetIO().KeyShift && GameLinks.ShowItemTooltip(link.RawId);
+                // Give the game a moment to open its tooltip; if it doesn't, show ours (and say why).
+                if (!(tried && (GameLinks.ItemTooltipShowing || GameLinks.MsSinceTooltipRequest < 300)))
+                    ItemLocationsTooltip(link, tried || Config.GameItemTooltip && !ImGui.GetIO().KeyShift
+                        ? GameLinks.LastTooltipProblem ?? "the game's own tooltip didn't open" : null);
                 if (left || right) OpenLinkMenu(link);
                 break;
 
@@ -2241,7 +2260,7 @@ public sealed unsafe class ChatWindow : Window
     }
 
     /// <summary>XIVChatHub's own item box: where you keep it (also with Shift held).</summary>
-    private void ItemLocationsTooltip(GameLink link)
+    private void ItemLocationsTooltip(GameLink link, string? nativeProblem = null)
     {
         var where = ItemLocations.Find(link.Id, Config);
         ImGui.BeginTooltip();
@@ -2255,6 +2274,8 @@ public sealed unsafe class ChatWindow : Window
             ImGui.TextColored(T.MutedText, "Retainer names show after you use a summoning bell once.");
         ImGui.Spacing();
         ImGui.TextColored(T.MutedText, "Click for options");
+        if (nativeProblem != null)
+            ImGui.TextColored(T.MutedText, $"(Game tooltip: {nativeProblem})");
         ImGui.EndTooltip();
     }
 
