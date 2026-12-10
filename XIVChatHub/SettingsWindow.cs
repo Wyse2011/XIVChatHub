@@ -95,6 +95,12 @@ public sealed class SettingsWindow : Window
              "chat box, XIVChatHub takes the typing instead, including a \"/\" you just pressed.");
         changed |= Checkbox("Suggest commands as I type \"/\"", c.CommandAutocomplete, v => c.CommandAutocomplete = v);
         changed |= Checkbox("Make web links clickable (opens your browser)", c.ClickableLinks, v => c.ClickableLinks = v);
+        changed |= Checkbox("Leave the message box after sending (like the game)", c.LeaveBoxAfterSending, v => c.LeaveBoxAfterSending = v);
+        Help("Enter opens the box, Enter sends and closes it, so your keys go back to the game. " +
+             "Enter on an empty box always closes it. Long posts keep the box open until every part is sent.");
+        changed |= Checkbox("Hovering an item shows the game's own item tooltip", c.GameItemTooltip, v => c.GameItemTooltip = v);
+        Help("The full in-game tooltip, including anything other plugins add to it (prices, where you keep it…). " +
+             "Hold Shift (or untick this) for XIVChatHub's own box listing where you keep the item.");
         changed |= Checkbox("In ALL, clicking a name sends them tells from ALL", c.ClickNameTellsInAll, v => c.ClickNameTellsInAll = v);
         Help("So you can whisper someone and still see everything. Untick to open their whisper tab instead. " +
              "You can also type \"/t First Last\" in ALL. /s, /p, /fc… or the Stop button go back to normal.");
@@ -936,7 +942,9 @@ public sealed class SettingsWindow : Window
             C.Save();
         changed |= Color(C.ColorInputByChannel ? "Typing text (commands, and when the channel is unknown)" : "Typing text",
             t.InputText, v => t.InputText = v);
-        changed |= Checkbox("Colour message text with its channel colour", t.ColorMessageTextByChannel, v => t.ColorMessageTextByChannel = v);
+        changed |= Checkbox("In ALL, message text is its channel's colour (Party blue, FC teal…)", t.AllTextByChannel, v => t.AllTextByChannel = v);
+        Help("Makes the mixed ALL feed easy to scan. Wins over \"one colour for all text\"; people's own text colours still win over it. The outline still applies.");
+        changed |= Checkbox("Colour message text with its channel colour (in every chat)", t.ColorMessageTextByChannel, v => t.ColorMessageTextByChannel = v);
 
         Section("Channel rail");
         changed |= Color("Idle button", t.ButtonIdle, v => t.ButtonIdle = v);

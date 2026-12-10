@@ -270,7 +270,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Target = outgoing ? senderName : "",
             TargetWorld = outgoing ? senderWorld : "",
             Text = messageSe.TextValue,
-            Items = FindItemLinks(messageSe),
+            Items = FindLinks(messageSe),
             Outgoing = outgoing,
             FromSelf = sentByMe || outgoing,
         };
@@ -453,32 +453,54 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Framework.RunOnFrameworkThread(() => UIGlobals.PlayChatSoundEffect((uint)se));
     }
 
-    /// <summary>Where each item link sits in the plain text of a message.</summary>
-    private static IReadOnlyList<ItemLink> FindItemLinks(SeString se)
+    /// <summary>
+    /// Every game link in a message (items, players, map flags, Party Finder, quests, statuses,
+    /// plugin links) and where it sits in the plain text.
+    /// </summary>
+    private static IReadOnlyList<GameLink> FindLinks(SeString se)
     {
-        List<ItemLink>? links = null;
+        List<GameLink>? links = null;
         var pos = 0;
-        ItemPayload? open = null;
+        Payload? open = null;
         var openStart = 0;
+
+        void Close(int end)
+        {
+            if (open == null || end <= openStart) { open = null; return; }
+            var len = end - openStart;
+            GameLink? link = open switch
+            {
+                ItemPayload i => new GameLink { Start = openStart, Length = len, Kind = GameLinkKind.Item, Id = i.ItemId, RawId = i.RawItemId, Hq = i.IsHQ },
+                PlayerPayload pl => new GameLink { Start = openStart, Length = len, Kind = GameLinkKind.Player, Name = pl.PlayerName, World = pl.World.ValueNullable?.Name.ExtractText() },
+                MapLinkPayload m => new GameLink { Start = openStart, Length = len, Kind = GameLinkKind.Map, Map = m },
+                PartyFinderPayload pf => new GameLink { Start = openStart, Length = len, Kind = GameLinkKind.PartyFinder, Id = pf.ListingId },
+                DalamudLinkPayload dl => new GameLink { Start = openStart, Length = len, Kind = GameLinkKind.Plugin, Plugin = dl.Plugin, CommandId = dl.CommandId, Message = se },
+                QuestPayload q => new GameLink { Start = openStart, Length = len, Kind = GameLinkKind.Quest, Id = q.Quest.RowId },
+                StatusPayload st => new GameLink { Start = openStart, Length = len, Kind = GameLinkKind.Status, Id = st.Status.RowId },
+                _ => null,
+            };
+            if (link != null)
+                (links ??= []).Add(link);
+            open = null;
+        }
+
         foreach (var p in se.Payloads)
         {
             switch (p)
             {
-                case ItemPayload item:
-                    open = item;
+                case ItemPayload or PlayerPayload or MapLinkPayload or PartyFinderPayload or DalamudLinkPayload or QuestPayload or StatusPayload:
+                    Close(pos);
+                    open = p;
                     openStart = pos;
                     break;
                 case RawPayload raw when open != null && raw.Equals(RawPayload.LinkTerminator):
-                    if (pos > openStart)
-                        (links ??= []).Add(new ItemLink(openStart, pos - openStart, open.ItemId, open.IsHQ));
-                    open = null;
+                    Close(pos);
                     break;
             }
             if (p is ITextProvider tp)
                 pos += tp.Text?.Length ?? 0;
         }
-        if (open != null && pos > openStart)
-            (links ??= []).Add(new ItemLink(openStart, pos - openStart, open.ItemId, open.IsHQ));
+        Close(pos);
 
         // Only trust the positions if they add up to the same text the window shows.
         if (links == null || pos != se.TextValue.Length)

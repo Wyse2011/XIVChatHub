@@ -26,12 +26,37 @@ public sealed class ChatEntry
     /// <summary>For tells: true if you sent it.</summary>
     public bool Outgoing { get; init; }
 
-    /// <summary>Item links in the text (e.g. /isearch results), by character position.</summary>
-    public IReadOnlyList<ItemLink> Items { get; init; } = [];
+    /// <summary>Game links in the text (items, players, map flags, plugin links…), by character position.</summary>
+    public IReadOnlyList<GameLink> Items { get; init; } = [];
 }
 
-/// <summary>An item link inside a chat line.</summary>
-public readonly record struct ItemLink(int Start, int Length, uint ItemId, bool Hq);
+public enum GameLinkKind { Item, Player, Map, PartyFinder, Plugin, Quest, Status }
+
+/// <summary>A clickable link inside a chat line, kept from the game's message.</summary>
+public sealed class GameLink
+{
+    public int Start { get; init; }
+    public int Length { get; init; }
+    public GameLinkKind Kind { get; init; }
+
+    /// <summary>Item id (base), quest id, status id or Party Finder listing id.</summary>
+    public uint Id { get; init; }
+    /// <summary>Item id as the game sent it (with HQ / collectable offsets).</summary>
+    public uint RawId { get; init; }
+    public bool Hq { get; init; }
+
+    /// <summary>Player name and home world.</summary>
+    public string? Name { get; init; }
+    public string? World { get; init; }
+
+    /// <summary>The map flag, for map links.</summary>
+    public Dalamud.Game.Text.SeStringHandling.Payloads.MapLinkPayload? Map { get; init; }
+
+    /// <summary>Plugin links: who handles it, and the message it came in.</summary>
+    public string? Plugin { get; init; }
+    public uint CommandId { get; init; }
+    public Dalamud.Game.Text.SeStringHandling.SeString? Message { get; init; }
+}
 
 public sealed class WhisperThread
 {

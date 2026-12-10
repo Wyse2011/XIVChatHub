@@ -59,6 +59,12 @@ public class Configuration : IPluginConfiguration
     /// <summary>In ALL, clicking someone's name sends them tells from ALL (instead of opening their tab).</summary>
     public bool ClickNameTellsInAll { get; set; } = true;
 
+    /// <summary>Hovering an item link shows the game's own item tooltip (with other plugins' rows).</summary>
+    public bool GameItemTooltip { get; set; } = true;
+
+    /// <summary>Like the game: after Enter sends a message, leave the box (Enter again to type).</summary>
+    public bool LeaveBoxAfterSending { get; set; } = true;
+
     /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
     public bool ShowInGpose { get; set; } = true;
 

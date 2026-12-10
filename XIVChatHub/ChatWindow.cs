@@ -1330,14 +1330,16 @@ public sealed unsafe class ChatWindow : Window
 
             if (!string.IsNullOrEmpty(e.Sender))
             {
-                var textColor = MessageTextColor(e, pc, out var personal);
-                WithOutline(personal ? pc : null, () => DrawMessageText(e, textColor, exact: personal));
+                var textColor = MessageTextColor(e, pc, out var personal, out var keepColor);
+                WithOutline(personal ? pc : null, () => DrawMessageText(e, textColor, exact: personal || keepColor));
                 MessageContextMenu(e);
             }
             ImGui.PopID();
         }
 
         DrawMessageContextPopup();
+        DrawLinkMenu();
+        EndLinkFrame();
     }
 
     /// <summary>
@@ -1355,9 +1357,24 @@ public sealed unsafe class ChatWindow : Window
     }
 
     /// <param name="personal">True when the colour is a person's own colour (it then beats "one colour for all text").</param>
-    private Vector4 MessageTextColor(ChatEntry e, PlayerColor? pc, out bool personal)
+    private Vector4 MessageTextColor(ChatEntry e, PlayerColor? pc, out bool personal, out bool keepColor)
     {
         personal = false;
+        keepColor = false;
+        // ALL: colour every line with its channel, so party, FC, say… are easy to tell apart.
+        if (T.AllTextByChannel && Store.Selected.Channel == ChannelId.General)
+        {
+            if (Channels.IsTell(e.Type) && !(!e.Outgoing && pc is { ColorTellText: true }))
+            {
+                keepColor = true;
+                return T.TellColor;
+            }
+            if (!Channels.IsTell(e.Type) && pc is not { ColorMessages: true })
+            {
+                keepColor = true;
+                return T.ColorFor(e.Type);
+            }
+        }
         // Tells stay the tell colour; a person's colour only tints their own tells' text if asked.
         if (Channels.IsTell(e.Type))
         {
@@ -1484,7 +1501,7 @@ public sealed unsafe class ChatWindow : Window
     }
 
     // Piece kinds for the word renderer.
-    private const byte KindNormal = 0, KindAlert = 1, KindAutoTranslate = 2, KindLink = 3, KindItem = 4;
+    private const byte KindNormal = 0, KindAlert = 1, KindAutoTranslate = 2, KindLink = 3, KindLinkBase = 16;
 
     /// <summary>Web addresses: http(s)://… or www.…</summary>
     private static readonly System.Text.RegularExpressions.Regex LinkRegex = new(
@@ -1510,7 +1527,7 @@ public sealed unsafe class ChatWindow : Window
     }
 
     /// <summary>What each character is: normal, part of an alert match, or inside an auto-translate phrase.</summary>
-    private static byte[] Kinds(string text, List<AlertHit> hits, IReadOnlyList<ItemLink>? items = null)
+    private static byte[] Kinds(string text, List<AlertHit> hits, IReadOnlyList<GameLink>? items = null)
     {
         var kinds = new byte[text.Length];
         // Auto-translate phrases sit between the game's arrows.
@@ -1531,16 +1548,20 @@ public sealed unsafe class ChatWindow : Window
             foreach (var (start, length, _) in Links(text))
                 for (var k = start; k < start + length; k++)
                     kinds[k] = KindLink;
-        // Item links (e.g. /isearch results) win over everything.
+        // Game links (items, players, map flags…) win over everything; each gets its own kind so
+        // the drawing knows which link a piece belongs to.
         if (items != null)
-            foreach (var it in items)
-                for (var k = it.Start; k < Math.Min(text.Length, it.Start + it.Length); k++)
-                    kinds[k] = KindItem;
+            for (var li = 0; li < items.Count && li < 230; li++)
+            {
+                var it = items[li];
+                for (var k = Math.Max(0, it.Start); k < Math.Min(text.Length, it.Start + it.Length); k++)
+                    kinds[k] = (byte)(KindLinkBase + li);
+            }
         return kinds;
     }
 
     /// <summary>Splits text into pieces (words and spaces, each with one kind) so lines can wrap.</summary>
-    private static IEnumerable<(string Piece, byte Kind)> Pieces(string text, List<AlertHit> hits, IReadOnlyList<ItemLink>? items = null)
+    private static IEnumerable<(string Piece, byte Kind)> Pieces(string text, List<AlertHit> hits, IReadOnlyList<GameLink>? items = null)
     {
         var kinds = Kinds(text, hits, items);
         var i = 0;
@@ -1556,7 +1577,7 @@ public sealed unsafe class ChatWindow : Window
     }
 
     /// <summary>Lays out pieces into lines no wider than <paramref name="width"/>.</summary>
-    private static List<(string Piece, byte Kind, float X, int Line)> Layout(string text, List<AlertHit> hits, float width, IReadOnlyList<ItemLink>? items = null)
+    private static List<(string Piece, byte Kind, float X, int Line)> Layout(string text, List<AlertHit> hits, float width, IReadOnlyList<GameLink>? items = null)
     {
         var placed = new List<(string, byte, float, int)>();
         float x = 0;
@@ -1604,7 +1625,7 @@ public sealed unsafe class ChatWindow : Window
     /// Skips drawing when off screen.
     /// </summary>
     private void DrawRichText(string text, Vector4 color, List<AlertHit> hits, Vector4 hitColor, float width,
-                              Vector4? hitOutline = null, IReadOnlyList<ItemLink>? items = null)
+                              Vector4? hitOutline = null, IReadOnlyList<GameLink>? items = null)
     {
         var dl = ImGui.GetWindowDrawList();
         var origin = ImGui.GetCursorScreenPos();
@@ -1644,8 +1665,8 @@ public sealed unsafe class ChatWindow : Window
                     case KindLink:
                         DrawLinkPiece(dl, p, text, piece, color);
                         break;
-                    case KindItem:
-                        DrawItemPiece(dl, p, text, piece, color, items);
+                    case >= KindLinkBase when items != null && kind - KindLinkBase < items.Count:
+                        DrawGameLinkPiece(dl, p, piece, color, items[kind - KindLinkBase]);
                         break;
                     default:
                         Txt(dl, p, color, piece);
@@ -1705,31 +1726,100 @@ public sealed unsafe class ChatWindow : Window
         }
     }
 
-    /// <summary>Part of an item link: hover to see where you keep that item (retainers, saddlebag…).</summary>
-    private void DrawItemPiece(ImDrawListPtr dl, Vector2 p, string text, string piece, Vector4 color, IReadOnlyList<ItemLink>? items)
+    // ------------------------------------------------------------------ game links
+
+    private GameLink? menuLink;
+    private bool openLinkMenu;
+    private bool itemHoveredThisFrame;
+
+    /// <summary>One piece of a game link (item, player, map flag, Party Finder, plugin link…).</summary>
+    private void DrawGameLinkPiece(ImDrawListPtr dl, Vector2 p, string piece, Vector4 color, GameLink link)
     {
         var sz = ImGui.CalcTextSize(piece, false, -1f);
-        var hovered = ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(p, p + sz);
-        var col = hovered ? Vector4.Lerp(color, Vector4.One, 0.35f) with { W = color.W } : color;
+        var hovered = ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(p, p + sz) && !suggestionsHovered;
+        var baseCol = link.Kind is GameLinkKind.Map or GameLinkKind.PartyFinder or GameLinkKind.Plugin ? T.LinkColor : color;
+        var col = hovered ? Vector4.Lerp(baseCol, Vector4.One, 0.35f) with { W = baseCol.W } : baseCol;
         Txt(dl, p, col, piece);
-        if (!hovered || items == null)
-            return;
-        dl.AddLine(p + new Vector2(0, sz.Y - 1f), p + new Vector2(sz.X, sz.Y - 1f), U32(col), 1f);
-
-        ItemLink? link = null;
-        foreach (var it in items)
-            if (it.Start + it.Length <= text.Length && text.AsSpan(it.Start, it.Length).IndexOf(piece.AsSpan()) >= 0)
-            {
-                link = it;
-                break;
-            }
-        if (link is not { } l)
+        if (hovered || link.Kind is GameLinkKind.Map or GameLinkKind.PartyFinder or GameLinkKind.Plugin)
+            dl.AddLine(p + new Vector2(0, sz.Y - 1f), p + new Vector2(sz.X, sz.Y - 1f), U32(col with { W = col.W * (hovered ? 1f : 0.5f) }), 1f);
+        if (!hovered)
             return;
 
         ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-        var where = ItemLocations.Find(l.ItemId, Config);
+        var left = ImGui.IsMouseClicked(ImGuiMouseButton.Left);
+        var right = ImGui.IsMouseClicked(ImGuiMouseButton.Right);
+
+        switch (link.Kind)
+        {
+            case GameLinkKind.Item:
+                itemHoveredThisFrame = true;
+                var native = Config.GameItemTooltip && !ImGui.GetIO().KeyShift && GameLinks.ShowItemTooltip(link.RawId);
+                if (!native)
+                    ItemLocationsTooltip(link);
+                if (left || right) OpenLinkMenu(link);
+                break;
+
+            case GameLinkKind.Player:
+                ImGui.SetTooltip($"{link.Name}{(link.World != null ? " · " + link.World : "")}\nClick for options");
+                if (left || right) OpenLinkMenu(link);
+                break;
+
+            case GameLinkKind.Map:
+                ImGui.SetTooltip($"{link.Map?.PlaceName} {link.Map?.CoordinateString}\nClick to open the map at this flag");
+                if (left) GameLinks.OpenMap(link);
+                break;
+
+            case GameLinkKind.PartyFinder:
+                ImGui.SetTooltip("Click to open this Party Finder listing");
+                if (left) GameLinks.OpenPartyFinder(link);
+                break;
+
+            case GameLinkKind.Plugin:
+                ImGui.SetTooltip($"Link from {link.Plugin}\nClick to use it");
+                if (left && !GameLinks.RunPluginLink(link))
+                    ShowInputError($"{link.Plugin} isn't handling this link any more (was it reloaded?).");
+                break;
+
+            case GameLinkKind.Quest:
+                ImGui.SetTooltip("Quest: " + GameLinks.QuestName(link.Id));
+                break;
+
+            case GameLinkKind.Status:
+                var (name, desc) = GameLinks.StatusInfo(link.Id);
+                ImGui.BeginTooltip();
+                ImGui.TextUnformatted(name);
+                if (desc.Length > 0)
+                {
+                    ImGui.PushTextWrapPos(ImGui.GetFontSize() * 24f);
+                    ImGui.TextColored(T.MutedText, desc);
+                    ImGui.PopTextWrapPos();
+                }
+                ImGui.EndTooltip();
+                break;
+        }
+    }
+
+    private void OpenLinkMenu(GameLink link)
+    {
+        GameLinks.HideItemTooltip();
+        menuLink = link;
+        openLinkMenu = true;
+    }
+
+    /// <summary>Called after drawing messages: hide the game's item tooltip once nothing is hovered.</summary>
+    private void EndLinkFrame()
+    {
+        if (!itemHoveredThisFrame)
+            GameLinks.HideItemTooltip();
+        itemHoveredThisFrame = false;
+    }
+
+    /// <summary>XIVChatHub's own item box: where you keep it (also with Shift held).</summary>
+    private void ItemLocationsTooltip(GameLink link)
+    {
+        var where = ItemLocations.Find(link.Id, Config);
         ImGui.BeginTooltip();
-        ImGui.TextUnformatted(ItemLocations.Name(l.ItemId) + (l.Hq ? " (HQ)" : ""));
+        ImGui.TextUnformatted(ItemLocations.Name(link.Id) + (link.Hq ? " (HQ)" : ""));
         ImGui.Separator();
         if (where.Count == 0)
             ImGui.TextColored(T.MutedText, "Not found in your inventory, saddlebag, retainers or dresser.");
@@ -1737,7 +1827,91 @@ public sealed unsafe class ChatWindow : Window
             ImGui.TextUnformatted(count > 0 ? $"{place}  ×{count}" : place);
         if (!ItemLocations.RetainersKnown)
             ImGui.TextColored(T.MutedText, "Retainer names show after you use a summoning bell once.");
+        ImGui.Spacing();
+        ImGui.TextColored(T.MutedText, "Click for options");
         ImGui.EndTooltip();
+    }
+
+    /// <summary>The menu for an item or player link.</summary>
+    private void DrawLinkMenu()
+    {
+        if (openLinkMenu)
+        {
+            ImGui.OpenPopup("##linkmenu");
+            openLinkMenu = false;
+        }
+        if (!ImGui.BeginPopup("##linkmenu"))
+            return;
+        var link = menuLink;
+        if (link?.Kind == GameLinkKind.Item)
+            DrawItemMenu(link);
+        else if (link?.Kind == GameLinkKind.Player)
+            DrawPlayerMenu(link);
+        ImGui.EndPopup();
+    }
+
+    private void DrawItemMenu(GameLink link)
+    {
+        var name = ItemLocations.Name(link.Id);
+        ImGui.TextColored(T.HeaderText, name + (link.Hq ? " (HQ)" : ""));
+        ImGui.Separator();
+
+        if (ImGui.BeginMenu("Where I keep it"))
+        {
+            var where = ItemLocations.Find(link.Id, Config);
+            if (where.Count == 0) ImGui.TextDisabled("Not found");
+            foreach (var (place, count) in where)
+                ImGui.TextUnformatted(count > 0 ? $"{place}  ×{count}" : place);
+            ImGui.EndMenu();
+        }
+        if (ImGui.MenuItem("Search for item (/isearch)"))
+            plugin.Send($"/isearch {name}");
+        if (ImGui.MenuItem("Try On"))
+            GameLinks.TryOn(link.Id);
+        var recipe = GameLinks.RecipeFor(link.Id);
+        if (ImGui.MenuItem("Open its recipe", "", false, recipe != null) && recipe is { } rid)
+            GameLinks.OpenRecipe(rid);
+        if (ImGui.MenuItem("Recipes that use it"))
+            GameLinks.RecipesUsing(link.Id);
+        if (ImGui.MenuItem("Copy item name"))
+            ImGui.SetClipboardText(name);
+        ImGui.Separator();
+        if (ImGui.MenuItem("Universalis (market prices)"))
+            Dalamud.Utility.Util.OpenLink($"https://universalis.app/market/{link.Id}");
+        if (ImGui.MenuItem("Garland Tools"))
+            Dalamud.Utility.Util.OpenLink($"https://www.garlandtools.org/db/#item/{link.Id}");
+        if (ImGui.MenuItem("Teamcraft"))
+            Dalamud.Utility.Util.OpenLink($"https://ffxivteamcraft.com/db/en/item/{link.Id}");
+    }
+
+    private void DrawPlayerMenu(GameLink link)
+    {
+        if (string.IsNullOrEmpty(link.Name)) return;
+        var key = link.World != null ? $"{link.Name}@{link.World}" : Plugin.NormalizeTellTarget(link.Name);
+        ImGui.TextColored(T.HeaderText, link.Name + (link.World != null ? " · " + link.World : ""));
+        ImGui.Separator();
+
+        if (ImGui.MenuItem("Send Tell (open their tab)"))
+            OpenWhisper(key);
+        if (ImGui.MenuItem("Tell from ALL"))
+            TellFromAll(key);
+
+        var nearby = GameLinks.FindNearby(link.Name, link.World);
+        if (ImGui.MenuItem("Target", "", false, nearby != null) && nearby != null)
+            GameLinks.Target(nearby);
+        if (ImGui.MenuItem("Examine", "", false, nearby != null) && nearby != null)
+            GameLinks.Examine(nearby);
+        if (ImGui.MenuItem("Adventurer Plate", "", false, nearby != null) && nearby != null)
+            GameLinks.AdventurerPlate(nearby);
+        if (nearby == null)
+            ImGui.TextDisabled("(target, examine and plate need them nearby)");
+
+        ImGui.Separator();
+        if (ImGui.MenuItem("Copy name"))
+            ImGui.SetClipboardText(link.Name);
+        if (ImGui.MenuItem("Find on the Lodestone"))
+            Dalamud.Utility.Util.OpenLink("https://na.finalfantasyxiv.com/lodestone/character/?q=" +
+                                          GameLinks.Url(link.Name) + (link.World != null ? "&worldname=" + GameLinks.Url(link.World) : ""));
     }
 
     // ------------------------------------------------------------------ outlined text
@@ -1806,7 +1980,7 @@ public sealed unsafe class ChatWindow : Window
 
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, LayoutCache> layoutCache = new();
 
-    private LayoutCache GetLayout(string text, List<AlertHit> hits, float width, IReadOnlyList<ItemLink>? itemLinks = null)
+    private LayoutCache GetLayout(string text, List<AlertHit> hits, float width, IReadOnlyList<GameLink>? itemLinks = null)
     {
         var size = ImGui.GetFontSize();
         var hk = hits.Aggregate(17, (h, x) => h * 31 + x.Start * 7 + x.Length) * 13 + (itemLinks?.Count ?? 0);
@@ -1858,6 +2032,11 @@ public sealed unsafe class ChatWindow : Window
                 OpenWhisper($"{e.Sender}@{e.SenderWorld}");
             if (hasPerson && !string.IsNullOrEmpty(e.SenderWorld) && ImGui.MenuItem($"Tell {e.Sender} from ALL"))
                 TellFromAll($"{e.Sender}@{e.SenderWorld}");
+            if (hasPerson && ImGui.BeginMenu("Target, Examine, Plate…"))
+            {
+                DrawPlayerMenu(new GameLink { Kind = GameLinkKind.Player, Name = e.Sender, World = string.IsNullOrEmpty(e.SenderWorld) ? null : e.SenderWorld });
+                ImGui.EndMenu();
+            }
             if (hasPerson && ImGui.BeginMenu($"Colour for {e.Sender}"))
             {
                 PlayerColorEditor(e.Sender, e.SenderWorld);
@@ -2053,6 +2232,7 @@ public sealed unsafe class ChatWindow : Window
     {
         inputError = message;
         inputErrorTick = Environment.TickCount64;
+        refocusInput = true; // stay in the box so you can fix it
     }
 
     private void ClearPost()
@@ -2363,13 +2543,16 @@ public sealed unsafe class ChatWindow : Window
             return;
         }
 
-        refocusInput = true;
+        // Like the game: Enter on an empty box leaves it; after sending, leave it too (if set).
+        refocusInput = !Config.LeaveBoxAfterSending;
+        ImGuiP.ClearActiveID(); // let go of the keyboard; refocusInput brings it back when needed
         scrollToBottom = true;
         var text = logical.Trim();
         if (text.Length == 0)
         {
             ClearPost();
             input = "";
+            refocusInput = false;
             return;
         }
 
@@ -2474,6 +2657,7 @@ public sealed unsafe class ChatWindow : Window
         else
         {
             // Leave what's still to send in the box, so the next Enter sends the next part.
+            refocusInput = true;
             var remaining = postTypedPrefix + string.Join("\n", postBodies!.Skip(postIndex));
             input = remaining;
             postSource = remaining.Trim();

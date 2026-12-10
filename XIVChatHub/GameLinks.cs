@@ -1,0 +1,184 @@
+using System;
+using System.Linq;
+using Dalamud.Game.ClientState.Objects.SubKinds;
+using FFXIVClientStructs.FFXIV.Client.Enums;
+using FFXIVClientStructs.FFXIV.Client.Game.Object;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Component.GUI;
+using Lumina.Excel.Sheets;
+
+namespace XIVChatHub;
+
+/// <summary>
+/// Does what the game does when you use a link in its chat log: the game's own item tooltip
+/// (with every plugin's extra rows), map flags, Party Finder listings, plugin links, and the
+/// usual item and player actions.
+/// </summary>
+public static unsafe class GameLinks
+{
+    private static uint tooltipItem;
+
+    // ------------------------------------------------------------------ item tooltip
+
+    /// <summary>Shows the game's own item tooltip for this item. False if the game wouldn't.</summary>
+    public static bool ShowItemTooltip(uint rawItemId)
+    {
+        try
+        {
+            var agent = AgentItemDetail.Instance();
+            var addon = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("ItemDetail").Address;
+            if (agent == null || addon == null)
+                return false;
+            if (tooltipItem == rawItemId && addon->IsVisible)
+                return true;
+
+            agent->DetailKind = DetailKind.ItemId;
+            agent->TypeOrId = rawItemId;
+            agent->Index = 0;
+            agent->Flag1 |= 1 << 1;
+            agent->AddonId = addon->Id;
+            agent->Show();
+            tooltipItem = rawItemId;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Debug(ex, "Couldn't show the game's item tooltip");
+            return false;
+        }
+    }
+
+    public static void HideItemTooltip()
+    {
+        if (tooltipItem == 0)
+            return;
+        tooltipItem = 0;
+        try
+        {
+            var agent = AgentItemDetail.Instance();
+            if (agent != null)
+                agent->Hide();
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Debug(ex, "Couldn't hide the game's item tooltip");
+        }
+    }
+
+    public static bool ItemTooltipShowing
+    {
+        get
+        {
+            if (tooltipItem == 0) return false;
+            var addon = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("ItemDetail").Address;
+            return addon != null && addon->IsVisible;
+        }
+    }
+
+    // ------------------------------------------------------------------ item actions
+
+    public static void TryOn(uint itemId)
+    {
+        try { AgentTryon.TryOn(0, itemId, 0, 0, 0, false); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Try On failed"); }
+    }
+
+    /// <summary>The recipe that makes this item, if there is one.</summary>
+    public static uint? RecipeFor(uint itemId)
+    {
+        var sheet = Plugin.DataManager.GetExcelSheet<Recipe>();
+        foreach (var r in sheet)
+            if (r.ItemResult.RowId == itemId)
+                return r.RowId;
+        return null;
+    }
+
+    public static void OpenRecipe(uint recipeId)
+    {
+        try { AgentRecipeNote.Instance()->OpenRecipeByRecipeId(recipeId); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Opening the recipe failed"); }
+    }
+
+    public static void RecipesUsing(uint itemId)
+    {
+        try { AgentRecipeProductList.Instance()->SearchForRecipesUsingItem(itemId); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Recipe search failed"); }
+    }
+
+    // ------------------------------------------------------------------ other links
+
+    public static void OpenMap(GameLink link)
+    {
+        if (link.Map == null) return;
+        try { Plugin.GameGui.OpenMapWithMapLink(link.Map); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Opening the map failed"); }
+    }
+
+    public static void OpenPartyFinder(GameLink link)
+    {
+        try { AgentLookingForGroup.Instance()->OpenListing(link.Id); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Opening the Party Finder listing failed"); }
+    }
+
+    /// <summary>Runs a plugin's chat link, exactly as clicking it in the game's log would.</summary>
+    public static bool RunPluginLink(GameLink link)
+    {
+        if (link.Plugin == null || link.Message == null) return false;
+        if (!Plugin.ChatGui.RegisteredLinkHandlers.TryGetValue((link.Plugin, link.CommandId), out var handler))
+            return false;
+        try
+        {
+            handler(link.CommandId, link.Message);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Warning(ex, $"{link.Plugin}'s chat link failed");
+            return true;
+        }
+    }
+
+    // ------------------------------------------------------------------ players
+
+    /// <summary>The player if they're near you (needed to target, examine or see their plate).</summary>
+    public static IPlayerCharacter? FindNearby(string name, string? world)
+    {
+        foreach (var o in Plugin.ObjectTable)
+        {
+            if (o is not IPlayerCharacter pc) continue;
+            if (!string.Equals(pc.Name.TextValue, name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrEmpty(world) &&
+                !string.Equals(pc.HomeWorld.ValueNullable?.Name.ExtractText(), world, StringComparison.OrdinalIgnoreCase))
+                continue;
+            return pc;
+        }
+        return null;
+    }
+
+    public static void Target(IPlayerCharacter pc) => Plugin.TargetManager.Target = pc;
+
+    public static void Examine(IPlayerCharacter pc)
+    {
+        try { AgentInspect.Instance()->ExamineCharacter(pc.EntityId, false); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Examine failed"); }
+    }
+
+    public static void AdventurerPlate(IPlayerCharacter pc)
+    {
+        try { AgentCharaCard.Instance()->OpenCharaCard((GameObject*)pc.Address); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Opening the Adventurer Plate failed"); }
+    }
+
+    // ------------------------------------------------------------------ names
+
+    public static string QuestName(uint id) =>
+        Plugin.DataManager.GetExcelSheet<Quest>().GetRowOrDefault(id)?.Name.ExtractText() ?? $"Quest {id}";
+
+    public static (string Name, string Description) StatusInfo(uint id)
+    {
+        var row = Plugin.DataManager.GetExcelSheet<Status>().GetRowOrDefault(id);
+        return row is { } r ? (r.Name.ExtractText(), r.Description.ExtractText()) : ($"Status {id}", "");
+    }
+
+    public static string Url(string s) => Uri.EscapeDataString(s);
+}

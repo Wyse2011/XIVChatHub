@@ -66,6 +66,9 @@ public class Theme
     /// <summary>If true, message text uses its channel's colour; otherwise it uses <see cref="Text"/>.</summary>
     public bool ColorMessageTextByChannel { get; set; }
 
+    /// <summary>In ALL, message text is always its channel's colour (beats "one colour for all text").</summary>
+    public bool AllTextByChannel { get; set; } = true;
+
     /// <summary>Overrides for channel colours. Missing entries fall back to the built-in colour.</summary>
     public Dictionary<ChannelId, Vector4> ChannelColors { get; set; } = new();
 
