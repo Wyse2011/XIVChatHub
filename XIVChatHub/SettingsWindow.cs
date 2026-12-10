@@ -152,7 +152,7 @@ public sealed class SettingsWindow : Window
             Help("Comes straight back when a message arrives, you hover it, or you start typing.");
         }
         Help("The full in-game tooltip, including anything other plugins add to it (prices, where you keep it…). " +
-             "Hold Shift (or untick this) for XIVChatHub's own box listing where you keep the item.");
+             "Untick this for XIVChatHub's own small box listing where you keep the item.");
         changed |= Checkbox("In ALL, clicking a name sends them tells from ALL", c.ClickNameTellsInAll, v => c.ClickNameTellsInAll = v);
         Help("So you can whisper someone and still see everything. Untick to open their whisper tab instead. " +
              "You can also type \"/t First Last\" in ALL. /s, /p, /fc… or the Stop button go back to normal.");

@@ -16,7 +16,7 @@ public static unsafe class GameWindows
     private static readonly string[] IgnoredPrefixes = ["_", "ChatLog", "ChatInput", "NamePlate", "Tooltip", "ItemDetail", "ActionDetail"];
 
     /// <summary>Screen rectangles of open game windows that overlap the given rectangle.</summary>
-    public static List<(Vector2 Min, Vector2 Max, string Name)> Overlapping(Vector2 min, Vector2 max)
+    public static List<(Vector2 Min, Vector2 Max, string Name)> Overlapping(Vector2 min, Vector2 max, bool includeTooltips = true)
     {
         var result = new List<(Vector2, Vector2, string)>();
         var stage = AtkStage.Instance();
@@ -26,7 +26,7 @@ public static unsafe class GameWindows
         var origin = ImGui.GetMainViewport().Pos;
 
         // The game's item tooltip (opened from an item link in our chat) must show over the chat too.
-        foreach (var name in new[] { "ItemDetail", "ActionDetail" })
+        foreach (var name in includeTooltips ? new[] { "ItemDetail", "ActionDetail" } : [])
         {
             var tip = (AtkUnitBase*)Plugin.GameGui.GetAddonByName(name).Address;
             if (tip == null || !tip->IsVisible || tip->RootNode == null) continue;

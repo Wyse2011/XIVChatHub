@@ -127,7 +127,7 @@ public sealed class HelpWindow : Window
         P("Links in chat work like the game's: items, names, map flags, Party Finder listings, quests and plugin links.");
         Head("Using links");
         Bullets(
-            "Hover an item: the game's own item tooltip (with other plugins' extra rows). Hold Shift for XIVChatHub's \"where I keep it\" list.",
+            "Hover an item: the game's own item tooltip (with other plugins' extra rows). Holding Alt makes the chat see-through behind it.",
             "Click an item: Link in chat, Search for item, Try On, its recipe, recipes that use it, Universalis / Garland Tools / Teamcraft.",
             "Click a name: Send Tell, Tell from ALL, Target / Examine / Adventurer Plate (when they're nearby), Lodestone.",
             "Click a map flag to open the map there; a Party Finder link opens the listing; a quest opens your Journal; plugin links run.",

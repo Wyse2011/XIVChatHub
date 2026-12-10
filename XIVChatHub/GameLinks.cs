@@ -57,6 +57,8 @@ public static unsafe class GameLinks
             agent->Flag3 = 0;      // don't close when the mouse is over something else
             if (!agent->IsAgentActive())
                 agent->Show();
+            else if (addon != null && !addon->IsVisible)
+                addon->Show(true, 0); // no opening transition or sound
             tooltipItem = rawItemId;
             tooltipShownTick = Environment.TickCount64;
             LastTooltipProblem = addon == null ? "the game hasn't loaded its item tooltip yet (hover any item in your inventory once)" : null;
@@ -76,12 +78,14 @@ public static unsafe class GameLinks
         tooltipItem = 0;
         try
         {
+            // Hide just the tooltip, quietly (closing the whole item-details agent plays a click,
+            // and so does opening it again on the next hover).
             var agent = AgentItemDetail.Instance();
             if (agent != null)
-            {
                 agent->Flag2 &= 0xFE;
-                agent->Hide();
-            }
+            var addon = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("ItemDetail").Address;
+            if (addon != null && addon->IsVisible)
+                addon->Hide(true, false, 0);
         }
         catch (Exception ex)
         {

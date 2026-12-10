@@ -269,9 +269,12 @@ public sealed unsafe class ChatWindow : Window
         UpdateFade();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, T.MainBackground);
-        if (Config.FadeMode == FadeMode.Everything && fadeAmount < 1f)
+        var altSeeThrough = ImGui.GetIO().KeyAlt && GameLinks.ItemTooltipShowing;
+        if (altSeeThrough || (Config.FadeMode == FadeMode.Everything && fadeAmount < 1f))
         {
-            ImGui.PushStyleVar(ImGuiStyleVar.Alpha, Math.Max(0.02f, fadeAmount));
+            var alpha = Config.FadeMode == FadeMode.Everything ? Math.Max(0.02f, fadeAmount) : 1f;
+            if (altSeeThrough) alpha = Math.Min(alpha, 0.45f);
+            ImGui.PushStyleVar(ImGuiStyleVar.Alpha, alpha);
             fadeAlphaPushed = true;
         }
     }
@@ -308,7 +311,8 @@ public sealed unsafe class ChatWindow : Window
             return;
 
         List<(Vector2 Min, Vector2 Max, string Name)> holes;
-        try { holes = GameWindows.Overlapping(lastWinMin, lastWinMax); }
+        // Holding Alt over the game's item tooltip: the chat goes see-through instead of leaving a gap.
+        try { holes = GameWindows.Overlapping(lastWinMin, lastWinMax, includeTooltips: !ImGui.GetIO().KeyAlt); }
         catch { return; }
 
         var mouse = ImGui.GetMousePos();
@@ -2149,10 +2153,10 @@ public sealed unsafe class ChatWindow : Window
         {
             case GameLinkKind.Item:
                 itemHoveredThisFrame = true;
-                var tried = Config.GameItemTooltip && !ImGui.GetIO().KeyShift && GameLinks.ShowItemTooltip(link.RawId);
+                var tried = Config.GameItemTooltip && GameLinks.ShowItemTooltip(link.RawId);
                 // Give the game a moment to open its tooltip; if it doesn't, show ours (and say why).
                 if (!(tried && (GameLinks.ItemTooltipShowing || GameLinks.MsSinceTooltipRequest < 300)))
-                    ItemLocationsTooltip(link, tried || Config.GameItemTooltip && !ImGui.GetIO().KeyShift
+                    ItemLocationsTooltip(link, Config.GameItemTooltip
                         ? GameLinks.LastTooltipProblem ?? "the game's own tooltip didn't open" : null);
                 if (left || right) OpenLinkMenu(link);
                 break;
