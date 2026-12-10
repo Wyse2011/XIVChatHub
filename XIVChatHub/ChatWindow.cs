@@ -1870,6 +1870,8 @@ public sealed unsafe class ChatWindow : Window
                 ImGui.TextUnformatted(count > 0 ? $"{place}  ×{count}" : place);
             ImGui.EndMenu();
         }
+        if (ImGui.MenuItem("Link in chat"))
+            InsertText(ChatLinks.Item(link.RawId), isCommand: false);
         if (ImGui.MenuItem("Search for item (/isearch)"))
             plugin.Send($"/isearch {name}");
         if (ImGui.MenuItem("Try On"))

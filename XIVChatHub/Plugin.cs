@@ -678,18 +678,27 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return; // some other text box (market board search etc.) — leave it alone
 
         var typed = "";
+        var hasLinks = false;
         if (textInput != null)
         {
-            typed = textInput->EvaluatedString.ToString();
+            // The raw text keeps the game's link codes (an item you just "Link"ed, a <flag>…),
+            // so links come across as real links.
+            var raw = textInput->RawString;
+            if (raw.StringPtr.Value != null && raw.BufUsed > 1)
+            {
+                var bytes = new ReadOnlySpan<byte>(raw.StringPtr.Value, (int)raw.BufUsed - 1).ToArray();
+                typed = ChatLinks.FromGame(bytes);
+                hasLinks = typed.IndexOf(ChatLinks.Open) >= 0;
+            }
             if (string.IsNullOrEmpty(typed))
-                typed = textInput->RawString.ToString();
+                typed = textInput->EvaluatedString.ToString();
             textInput->SetText("");
         }
 
         stage->ClearFocus();
         // XIVChatHub decides whether this keystroke also reached its own box (so "/" is never lost
         // and never doubled).
-        ChatWindow.TakeOverInput(CleanTyped(typed));
+        ChatWindow.TakeOverInput(hasLinks ? typed : CleanTyped(typed));
     }
 
     private static AtkComponentTextInput* FindTextInput(AtkUnitBase* addon)

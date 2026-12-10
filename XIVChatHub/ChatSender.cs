@@ -30,6 +30,9 @@ public static unsafe class ChatSender
         // Auto-translate phrases become "<at:group,key>" placeholders first, so the rest is plain
         // text that can be checked the normal way.
         text = AutoTranslate.ToPlaceholders(text);
+        // Links typed as «Item Name» become "<lnk:N>" the same way.
+        var (withLinks, links) = ChatLinks.ToPlaceholders(text);
+        text = withLinks;
 
         if (Validate(text) is { } error)
         {
@@ -61,6 +64,12 @@ public static unsafe class ChatSender
 
         // Now swap the placeholders for the game's real auto-translate payloads and send.
         var bytes = AutoTranslate.ReplacePlaceholders(Encoding.UTF8.GetBytes(text));
+        bytes = ChatLinks.ReplacePlaceholders(bytes, links);
+        if (bytes.Length > MaxBytes)
+        {
+            Plugin.ChatGui.PrintError($"[XIVChatHub] Message is too long with its links (max {MaxBytes} bytes). Try a shorter message.");
+            return;
+        }
         bytes = [.. bytes, 0]; // null-terminated, as the game expects
         var str = Utf8String.FromSequence(bytes);
         try
