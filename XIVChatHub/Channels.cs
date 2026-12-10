@@ -17,6 +17,7 @@ public enum ChannelId
     Novice,
     PvPTeam,
     System,
+    Battle,
 }
 
 /// <summary>Static description of a rail channel: how it looks, what it receives, and how to send to it.</summary>
@@ -68,6 +69,10 @@ public static class Channels
             [XivChatType.SystemMessage, XivChatType.SystemError, XivChatType.ErrorMessage, XivChatType.Notice,
              XivChatType.Urgent, XivChatType.Echo, XivChatType.Debug, XivChatType.RetainerSale,
              XivChatType.GatheringSystemMessage]),
+        // The battle log (the game's Battle tab): damage, healing, buffs… You can't type here.
+        new(ChannelId.Battle, "Battle", "BTL", Hex(0xFF8A7A), null,
+            [(XivChatType)41, (XivChatType)42, (XivChatType)43, (XivChatType)44, (XivChatType)45,
+             (XivChatType)46, (XivChatType)47, (XivChatType)48, (XivChatType)49, (XivChatType)58]),
     ];
 
     private static readonly Dictionary<XivChatType, ChannelId> ByType = BuildLookup();

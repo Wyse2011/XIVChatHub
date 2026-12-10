@@ -436,7 +436,7 @@ public sealed unsafe class ChatWindow : Window
                 {
                     if (ImGui.MenuItem("Mark as read"))
                         Store.MarkRead(view);
-                    if (def.Id is not ChannelId.General and not ChannelId.System &&
+                    if (def.Id is not ChannelId.General and not ChannelId.System and not ChannelId.Battle &&
                         ImGui.MenuItem(muted ? "Unmute notifications" : "Mute notifications"))
                     {
                         if (muted) Config.MutedChannels.Remove(def.Id.ToString());
@@ -1180,6 +1180,8 @@ public sealed unsafe class ChatWindow : Window
         DrawHeader(view, thread);
         if (currentPad != null)
             DrawPadToolbar(currentPad);
+        if (view.Channel == ChannelId.Battle)
+            DrawBattleToolbar();
 
         var inputHeight = InputAreaHeight();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(16, 8));
@@ -1290,6 +1292,7 @@ public sealed unsafe class ChatWindow : Window
 
     private void DrawMessages(IReadOnlyList<ChatEntry> messages, bool isAll, bool showTags = false)
     {
+        var battleView = Store.Selected.Channel == ChannelId.Battle && Store.Selected.Whisper == null && Store.Selected.Pad == null;
         var alertVersion = plugin.Alerts.Refresh();
         if (messages.Count == 0)
         {
@@ -1304,6 +1307,9 @@ public sealed unsafe class ChatWindow : Window
 
             // Types hidden after they were stored disappear right away.
             if (isAll && !Config.ShowInAll((int)e.Type, e.Text))
+                continue;
+            // Battle lines: only the people you picked (in the Battle log, and in ALL if set).
+            if ((battleView || (isAll && Config.BattleFilterInAll)) && !Battle.Shows(e, Config))
                 continue;
 
             var startsGroup = !Config.GroupMessages || prev == null || prev.Sender != e.Sender || prev.Type != e.Type ||
@@ -2686,7 +2692,7 @@ public sealed unsafe class ChatWindow : Window
     {
         if (thread != null) return !Config.GposeBlocked!.Contains(AlertRule.TellChannel);
         if (pad != null) return !IsGposeBlockedPrefix(PadSendPrefix(pad));
-        if (def == null || def.Id is ChannelId.General or ChannelId.System) return true;
+        if (def == null || def.Id is ChannelId.General or ChannelId.System or ChannelId.Battle) return true;
         return !Config.GposeBlocked!.Contains(def.Id.ToString());
     }
 
@@ -2696,7 +2702,7 @@ public sealed unsafe class ChatWindow : Window
         if (!Plugin.ClientState.IsGPosing) return false;
         if (whisper) return Config.GposeBlocked!.Contains(AlertRule.TellChannel);
         if (pad != null) return IsGposeBlockedPrefix(PadSendPrefix(pad));
-        if (channel is { } c && c is not ChannelId.General and not ChannelId.System) return Config.GposeBlocked!.Contains(c.ToString());
+        if (channel is { } c && c is not ChannelId.General and not ChannelId.System and not ChannelId.Battle) return Config.GposeBlocked!.Contains(c.ToString());
         return false;
     }
 
@@ -3040,6 +3046,56 @@ public sealed unsafe class ChatWindow : Window
     }
 
     /// <summary>The bar under a pad's header: add people, follow target, send-to, alerts, and the people tags.</summary>
+    /// <summary>Battle log filters: who (You, Party…) and what (Damage, Healing…).</summary>
+    private void DrawBattleToolbar()
+    {
+        var changed = false;
+        var who = Config.BattleWho!;
+
+        ImGui.SetCursorPos(ImGui.GetCursorPos() + new Vector2(16, 6));
+        ImGui.BeginGroup();
+        Label(T.MutedText, "Who:");
+        foreach (var g in Battle.Groups)
+        {
+            ImGui.SameLine(0, 6);
+            var on = who.Contains(g.Key);
+            if (ToggleChip(g.Label + "##bw" + g.Key, on))
+            {
+                if (on) who.Remove(g.Key); else who.Add(g.Key);
+                changed = true;
+            }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(g.Tip + "\n(shows what they do, and what's done to them)");
+        }
+
+        Label(T.MutedText, "What:");
+        foreach (var k in Battle.Kinds)
+        {
+            ImGui.SameLine(0, 6);
+            var on = !Config.BattleHiddenKinds.Contains(k.Key);
+            if (ToggleChip(k.Name + "##bk" + k.Key, on))
+            {
+                if (on) Config.BattleHiddenKinds.Add(k.Key); else Config.BattleHiddenKinds.Remove(k.Key);
+                changed = true;
+            }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("e.g. " + k.Example);
+        }
+        ImGui.EndGroup();
+        ImGui.Dummy(new Vector2(0, 2));
+        if (changed)
+            Config.Save();
+    }
+
+    /// <summary>A small on/off button.</summary>
+    private bool ToggleChip(string label, bool on)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Button, on ? T.ActionButton with { W = 0.85f } : T.ButtonIdle);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, on ? T.ActionButton : T.ButtonIdle with { W = 1f });
+        ImGui.PushStyleColor(ImGuiCol.Text, on ? ReadableOn(T.ActionButton) : T.MutedText);
+        var clicked = ImGui.SmallButton(label);
+        ImGui.PopStyleColor(3);
+        return clicked;
+    }
+
     private void DrawPadToolbar(PadConfig pad)
     {
         var pm = plugin.Pads;
@@ -3733,7 +3789,7 @@ public sealed unsafe class ChatWindow : Window
             return CommandChannels.TryGetValue(prefix, out var pch) ? T.ChannelColor(pch) : T.InputText;
         }
 
-        if (def == null || def.Id == ChannelId.System)
+        if (def == null || def.Id is ChannelId.System or ChannelId.Battle)
             return T.InputText;
         if (def.Id != ChannelId.General)
             return T.ChannelColor(def.Id);

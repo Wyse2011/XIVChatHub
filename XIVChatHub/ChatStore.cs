@@ -14,6 +14,9 @@ public sealed class ChatEntry
     /// <summary>For outgoing tells: who it went to.</summary>
     public string Target { get; init; } = "";
     public string TargetWorld { get; init; } = "";
+    /// <summary>Battle lines: who did it, and who it happened to.</summary>
+    public XivChatRelationKind SourceKind { get; init; }
+    public XivChatRelationKind TargetKind { get; init; }
 
     /// <summary>The other person in a tell (them, whichever direction it went).</summary>
     public (string Name, string World) TellPartner => Outgoing ? (Target, TargetWorld) : (Sender, SenderWorld);
@@ -185,7 +188,7 @@ public sealed class ChatStore
 
                 if (entry.FromSelf)
                     unread[channel.Value] = 0; // you just talked there, so you've seen it
-                else if (Selected.Channel != channel.Value && channel.Value != ChannelId.System && !fromHistory &&
+                else if (Selected.Channel != channel.Value && channel.Value is not ChannelId.System and not ChannelId.Battle && !fromHistory &&
                          !config.IsMuted(channel.Value))
                     unread[channel.Value]++;
             }

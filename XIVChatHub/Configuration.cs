@@ -65,6 +65,13 @@ public class Configuration : IPluginConfiguration
     /// <summary>Like the game: after Enter sends a message, leave the box (Enter again to type).</summary>
     public bool LeaveBoxAfterSending { get; set; } = true;
 
+    /// <summary>Battle log: whose actions to show (group keys from <see cref="Battle.Groups"/>).</summary>
+    public HashSet<string>? BattleWho { get; set; }
+    /// <summary>Battle log: kinds of battle line to leave out (ChatKinds keys).</summary>
+    public HashSet<string> BattleHiddenKinds { get; set; } = new();
+    /// <summary>Use the battle log's "who" filter for battle lines in ALL too.</summary>
+    public bool BattleFilterInAll { get; set; } = true;
+
     /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
     public bool ShowInGpose { get; set; } = true;
 
@@ -190,6 +197,7 @@ public class Configuration : IPluginConfiguration
     {
         HiddenInAll ??= new HashSet<string>(ChatKinds.DefaultHiddenKeys);
         GposeBlocked ??= new HashSet<string> { AlertRule.TellChannel };
+        BattleWho ??= new HashSet<string>(Battle.DefaultWho);
     }
 
     /// <summary>Should a line of this type and text appear in the ALL feed?</summary>

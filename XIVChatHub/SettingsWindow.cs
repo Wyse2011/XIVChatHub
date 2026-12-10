@@ -96,6 +96,9 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Suggest commands as I type \"/\"", c.CommandAutocomplete, v => c.CommandAutocomplete = v);
         changed |= Checkbox("Make web links clickable (opens your browser)", c.ClickableLinks, v => c.ClickableLinks = v);
         changed |= Checkbox("Leave the message box after sending (like the game)", c.LeaveBoxAfterSending, v => c.LeaveBoxAfterSending = v);
+        changed |= Checkbox("Battle lines in ALL follow the Battle log's \"Who\" filter", c.BattleFilterInAll, v => c.BattleFilterInAll = v);
+        Help("The Battle button on the rail is the game's battle log: pick whose damage, healing and buffs you see. " +
+             "Battle lines only show in ALL if you turn them on in the ALL feed settings.");
         Help("Enter opens the box, Enter sends and closes it, so your keys go back to the game. " +
              "Enter on an empty box always closes it. Long posts keep the box open until every part is sent.");
         changed |= Checkbox("Hovering an item shows the game's own item tooltip", c.GameItemTooltip, v => c.GameItemTooltip = v);
@@ -120,7 +123,7 @@ public sealed class SettingsWindow : Window
             if (ImGui.BeginTable("##gpose", 3, ImGuiTableFlags.SizingStretchSame))
             {
                 var keys = new List<(string Key, string Name)> { (AlertRule.TellChannel, "Tells") };
-                keys.AddRange(Channels.All.Where(d => d.Id is not ChannelId.General and not ChannelId.System)
+                keys.AddRange(Channels.All.Where(d => d.Id is not ChannelId.General and not ChannelId.System and not ChannelId.Battle)
                                           .Select(d => (d.Id.ToString(), d.Name)));
                 foreach (var (key, name) in keys)
                 {
@@ -177,7 +180,7 @@ public sealed class SettingsWindow : Window
         {
             foreach (var def in Channels.All)
             {
-                if (def.Id is ChannelId.General or ChannelId.System)
+                if (def.Id is ChannelId.General or ChannelId.System or ChannelId.Battle)
                     continue;
                 ImGui.TableNextColumn();
                 var on = !c.IsMuted(def.Id);

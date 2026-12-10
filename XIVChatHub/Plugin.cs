@@ -213,7 +213,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         try
         {
             Ingest(message.LogKind, message.Sender, message.Message, DateTime.Now, fromHistory: false,
-                sentByMe: message.SourceKind == XivChatRelationKind.LocalPlayer);
+                sentByMe: message.SourceKind == XivChatRelationKind.LocalPlayer,
+                source: message.SourceKind, target: message.TargetKind);
         }
         catch (Exception ex)
         {
@@ -223,7 +224,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     /// <summary>Turns one game chat line into a ChatHub entry (live or from the game's history).</summary>
     private void Ingest(XivChatType type, SeString senderSe, SeString messageSe, DateTime time, bool fromHistory,
-                        bool sentByMe = false)
+                        bool sentByMe = false, XivChatRelationKind source = XivChatRelationKind.None,
+                        XivChatRelationKind target = XivChatRelationKind.None)
     {
         var player = senderSe.Payloads.OfType<PlayerPayload>().FirstOrDefault();
         var senderName = player?.PlayerName ?? CleanName(senderSe.TextValue);
@@ -263,6 +265,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             Time = time,
             Type = type,
+            SourceKind = source,
+            TargetKind = target,
             // Your own lines show your full name (the game may abbreviate it), so your colour applies.
             Sender = outgoing || sentByMe ? (PlayerState.CharacterName ?? senderName) : senderName,
             // Your own lines carry your home world, so a colour you gave yourself (Name@World) matches.
@@ -409,14 +413,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
             try
             {
                 if (!logModule->GetLogMessageDetail(i, out var sender, out var message, out var logKind,
-                        out _, out _, out var timestamp))
+                        out var casterKind, out var targetKind, out var timestamp))
                     continue;
 
                 var time = timestamp > 0
                     ? DateTimeOffset.FromUnixTimeSeconds(timestamp).LocalDateTime
                     : DateTime.Now;
 
-                Ingest((XivChatType)logKind, SeString.Parse(sender), SeString.Parse(message), time, fromHistory: true);
+                Ingest((XivChatType)logKind, SeString.Parse(sender), SeString.Parse(message), time, fromHistory: true,
+                    source: (XivChatRelationKind)casterKind, target: (XivChatRelationKind)targetKind);
                 loaded++;
             }
             catch (Exception ex)
