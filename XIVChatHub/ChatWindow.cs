@@ -645,10 +645,41 @@ public sealed unsafe class ChatWindow : Window
 
     private const float GuideRowHeight = 30f;
 
+    private const float FooterToggleHeight = 18f;
+
     private float FooterHeight()
     {
+        if (Config.FooterCollapsed)
+            return FooterToggleHeight + 6f;
         var rows = (int)Math.Ceiling(FooterButtons / (float)Math.Min(FooterButtons, FooterColumns));
-        return (GuideRowHeight + 6f) * 2 + 2f + rows * FooterIcon + (rows - 1) * FooterGap + 16f;
+        return FooterToggleHeight + (GuideRowHeight + 6f) * 2 + 2f + rows * FooterIcon + (rows - 1) * FooterGap + 16f;
+    }
+
+    /// <summary>The little arrow strip at the top of the footer: hide / show the buttons below it.</summary>
+    private void DrawFooterToggle(Vector2 p)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var size = new Vector2(RailWidth, FooterToggleHeight);
+        ImGui.SetCursorScreenPos(p);
+        var clicked = ImGui.InvisibleButton("##footertoggle", size);
+        var hovered = ImGui.IsItemHovered();
+        if (hovered)
+            dl.AddRectFilled(p, p + size, U32(T.ButtonIdle with { W = 0.6f }));
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+        {
+            var s = (Config.FooterCollapsed ? FontAwesomeIcon.ChevronUp : FontAwesomeIcon.ChevronDown).ToIconString();
+            var ts = ImGui.CalcTextSize(s) * 0.75f;
+            dl.AddText(ImGui.GetFont(), ImGui.GetFontSize() * 0.75f, p + (size - ts) / 2f, U32(hovered ? T.HeaderText : T.MutedText), s);
+        }
+        if (hovered)
+            ImGui.SetTooltip(Config.FooterCollapsed
+                ? "Show the Command Guide, Notebook and buttons"
+                : "Tuck the Command Guide, Notebook and buttons away");
+        if (clicked)
+        {
+            Config.FooterCollapsed = !Config.FooterCollapsed;
+            Config.Save();
+        }
     }
 
     /// <summary>Move · Lock · Settings · Help · Close, anchored to the bottom-left of the window.</summary>
@@ -658,6 +689,14 @@ public sealed unsafe class ChatWindow : Window
         var p = ImGui.GetCursorScreenPos();
         dl.AddRectFilled(p, p + new Vector2(RailWidth, height), U32(T.HeaderBackground with { W = 1f }));
         dl.AddLine(p, p + new Vector2(RailWidth, 0), U32(T.Divider), 1f);
+
+        DrawFooterToggle(p);
+        if (Config.FooterCollapsed)
+        {
+            ImGui.SetCursorScreenPos(p + new Vector2(0, height));
+            return;
+        }
+        p += new Vector2(0, FooterToggleHeight);
 
         // Command Guide: every command and text tag, by category.
         DrawGuideButton(p + new Vector2(6f, 8f), new Vector2(RailWidth - 12f, GuideRowHeight));
@@ -705,7 +744,7 @@ public sealed unsafe class ChatWindow : Window
         if (FooterButton("close", Slot(4), FontAwesomeIcon.Times, "Close XIVChatHub (reopen with /xivchathub)").Clicked)
             IsOpen = false;
 
-        ImGui.SetCursorScreenPos(p + new Vector2(0, height));
+        ImGui.SetCursorScreenPos(p + new Vector2(0, height - FooterToggleHeight));
     }
 
     private void DrawNotesButton(Vector2 pos, Vector2 size)
