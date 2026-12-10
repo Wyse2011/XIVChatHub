@@ -466,8 +466,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
         chatRestored = true;
 
-        long after = 0;
         var savedCount = 0;
+        var already = new Dictionary<(int Kind, string Text), List<long>>();
         if (Config.KeepChatBetweenSessions)
         {
             Archive.Max = Math.Max(500, Config.MaxMessagesPerChannel * 10);
@@ -480,9 +480,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 {
                     try
                     {
-                        Ingest((XivChatType)l.K, SeString.Parse(Convert.FromBase64String(l.S)), SeString.Parse(Convert.FromBase64String(l.M)),
+                        var msg = SeString.Parse(Convert.FromBase64String(l.M));
+                        Ingest((XivChatType)l.K, SeString.Parse(Convert.FromBase64String(l.S)), msg,
                             DateTimeOffset.FromUnixTimeMilliseconds(l.T).LocalDateTime, fromHistory: true, sentByMe: l.Me,
                             source: (XivChatRelationKind)l.Src, target: (XivChatRelationKind)l.Dst);
+                        var key = (l.K & 0x7F, msg.TextValue);
+                        if (!already.TryGetValue(key, out var times)) already[key] = times = new List<long>();
+                        times.Add(l.T / 1000);
                     }
                     catch (Exception ex)
                     {
@@ -494,11 +498,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 replayingArchive = false;
             }
-            after = Archive.LastTime;
         }
 
+        // Then everything in the game's log since you logged in that isn't in the saved copy yet.
         if (Config.LoadGameHistory)
-            LoadGameHistory(after);
+            LoadGameHistory(already);
+        Archive.SortByTime();
         Store.SortByTime();
 
         // Say what came back, so it's obvious if something didn't.
@@ -514,7 +519,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         chatRestored = false;
     }
 
-    private int LoadGameHistory(long afterUnixMs = 0)
+    private int LoadGameHistory(Dictionary<(int Kind, string Text), List<long>>? skipIfSaved = null)
     {
         var logModule = RaptureLogModule.Instance();
         if (logModule == null)
@@ -534,11 +539,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 var time = timestamp > 0
                     ? DateTimeOffset.FromUnixTimeSeconds(timestamp).LocalDateTime
                     : DateTime.Now;
-                // Already in our saved copy.
-                if (afterUnixMs > 0 && timestamp > 0 && timestamp * 1000L <= afterUnixMs)
+                var messageSe = SeString.Parse(message);
+                // Already in our saved copy (same kind and words within a few seconds).
+                if (skipIfSaved != null && skipIfSaved.TryGetValue(((int)logKind & 0x7F, messageSe.TextValue), out var savedTimes) &&
+                    savedTimes.Any(t => Math.Abs(t - timestamp) <= 3))
                     continue;
 
-                Ingest((XivChatType)logKind, SeString.Parse(sender), SeString.Parse(message), time, fromHistory: true,
+                Ingest((XivChatType)logKind, SeString.Parse(sender), messageSe, time, fromHistory: true,
                     source: (XivChatRelationKind)casterKind, target: (XivChatRelationKind)targetKind);
                 loaded++;
             }
@@ -559,10 +566,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         Framework.RunOnFrameworkThread(() =>
         {
+            // Start over from the saved copy plus the game's log (nothing is lost).
+            Archive.Save(force: true);
             Store.ClearAll();
-            Archive.Clear();
-            var n = LoadGameHistory();
-            ChatGui.Print($"[XIVChatHub] Loaded {n} lines of chat history from the game.");
+            chatRestored = false;
+            RestoreChat();
+            var (_, fromGame, _) = lastHistoryReport;
+            ChatGui.Print($"[XIVChatHub] Reloaded your chat: {Store.Everything.Count} lines ({fromGame} added from the game's log).");
         });
     }
 

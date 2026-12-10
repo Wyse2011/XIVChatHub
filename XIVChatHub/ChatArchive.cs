@@ -51,6 +51,20 @@ public sealed class ChatArchive
         }
     }
 
+    /// <summary>Keeps lines in time order (after merging in older lines from the game's log).</summary>
+    public void SortByTime()
+    {
+        lock (lines)
+        {
+            var sorted = lines.OrderBy(l => l.T).ToList();
+            lines.Clear();
+            lines.AddRange(sorted);
+            if (lines.Count > Max)
+                lines.RemoveRange(0, lines.Count - Max);
+            dirty = true;
+        }
+    }
+
     public void Clear()
     {
         lock (lines)
