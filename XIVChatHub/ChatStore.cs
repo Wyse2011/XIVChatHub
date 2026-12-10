@@ -320,6 +320,24 @@ public sealed class ChatStore
     }
 
     /// <summary>Empties every channel and drops unpinned whisper tabs.</summary>
+    /// <summary>After restoring saved chat: put every list back in time order.</summary>
+    public void SortByTime()
+    {
+        lock (Lock)
+        {
+            static void Sort(List<ChatEntry> l)
+            {
+                var sorted = l.OrderBy(e => e.Time).ToList();
+                l.Clear();
+                l.AddRange(sorted);
+            }
+            foreach (var l in channels.Values) Sort(l);
+            foreach (var t in WhisperOrder) Sort(t.Messages);
+            Sort(PlayerLines);
+            Sort(Everything);
+        }
+    }
+
     /// <summary>/cl: empties every channel, whisper and pad, but keeps all the buttons.</summary>
     public void ClearMessages()
     {

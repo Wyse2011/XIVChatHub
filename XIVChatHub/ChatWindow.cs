@@ -2952,6 +2952,7 @@ public sealed unsafe class ChatWindow : Window
         {
             RecordHistory(text);
             Store.ClearMessages();
+            plugin.Archive.Clear();
             foreach (var padCfg in Config.Pads)
                 plugin.Pads.MarkRead(padCfg.Id);
             plugin.Send("/clearlog");

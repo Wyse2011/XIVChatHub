@@ -97,14 +97,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // same game tick so nothing is missed or doubled up.
         Framework.RunOnFrameworkThread(() =>
         {
-            if (Config.LoadGameHistory)
-                LoadGameHistory();
+            RestoreChat();
             RestoreLastView();
             ChatGui.ChatMessage += OnChatMessage;
         });
         // New emote (or anything) unlocked, or a different character: refresh command suggestions.
         UnlockState.Unlock += OnUnlock;
         ClientState.Login += Commands.Invalidate;
+        ClientState.Logout += OnLogout;
         Framework.Update += OnFrameworkUpdate;
 
         ChatWindow.IsOpen = Config.OpenOnLoad;
@@ -119,6 +119,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         try { RestoreVanillaChat(); } catch { /* the game may already be closing */ }
         UnlockState.Unlock -= OnUnlock;
         ClientState.Login -= Commands.Invalidate;
+        ClientState.Logout -= OnLogout;
+        try { Archive.Save(force: true); } catch { /* closing */ }
         ChatGui.ChatMessage -= OnChatMessage;
 
         PluginInterface.UiBuilder.Draw -= WindowSystem.Draw;
@@ -299,6 +301,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
         entry.AlertVersion = Alerts.Version;
 
         Store.Add(entry, whisperKey, fromHistory);
+
+        // Keep our own copy on disk (not while replaying that copy).
+        // Battle spam isn't kept, so it can't push your conversations out of the saved copy.
+        if (!replayingArchive && Archive.IsOpen && Config.KeepChatBetweenSessions && !Battle.IsBattle(type))
+            Archive.Add(new ChatArchive.Line
+            {
+                T = new DateTimeOffset(time).ToUnixTimeMilliseconds(),
+                K = (int)type,
+                S = Convert.ToBase64String(senderSe.Encode()),
+                M = Convert.ToBase64String(messageSe.Encode()),
+                Me = sentByMe,
+                Src = (int)source,
+                Dst = (int)target,
+            });
         Pads.OnNewLine(entry, fromHistory);
 
         if (entry.Alert.Rule is { } rule && !fromHistory)
@@ -417,7 +433,67 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
     }
 
-    private int LoadGameHistory()
+    public ChatArchive Archive { get; } = new();
+    private bool replayingArchive;
+    private bool chatRestored;
+
+    private static string? CharacterKey()
+    {
+        var name = PlayerState.CharacterName;
+        return string.IsNullOrEmpty(name) ? null : $"{name}@{MyHomeWorld()}";
+    }
+
+    /// <summary>
+    /// Fills the window: first XIVChatHub's own saved chat for this character, then anything newer
+    /// from the game's log. Only once per login. Must run on the framework thread.
+    /// </summary>
+    private void RestoreChat()
+    {
+        if (chatRestored || !ClientState.IsLoggedIn || CharacterKey() is not { } who)
+            return;
+        chatRestored = true;
+
+        long after = 0;
+        if (Config.KeepChatBetweenSessions)
+        {
+            Archive.Max = Math.Max(500, Config.MaxMessagesPerChannel * 10);
+            var saved = Archive.Load(who);
+            replayingArchive = true;
+            try
+            {
+                foreach (var l in saved)
+                {
+                    try
+                    {
+                        Ingest((XivChatType)l.K, SeString.Parse(Convert.FromBase64String(l.S)), SeString.Parse(Convert.FromBase64String(l.M)),
+                            DateTimeOffset.FromUnixTimeMilliseconds(l.T).LocalDateTime, fromHistory: true, sentByMe: l.Me,
+                            source: (XivChatRelationKind)l.Src, target: (XivChatRelationKind)l.Dst);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Debug(ex, "Skipped a saved chat line");
+                    }
+                }
+            }
+            finally
+            {
+                replayingArchive = false;
+            }
+            after = Archive.LastTime;
+        }
+
+        if (Config.LoadGameHistory)
+            LoadGameHistory(after);
+        Store.SortByTime();
+    }
+
+    private void OnLogout(int type, int code)
+    {
+        Archive.Close();
+        chatRestored = false;
+    }
+
+    private int LoadGameHistory(long afterUnixMs = 0)
     {
         var logModule = RaptureLogModule.Instance();
         if (logModule == null)
@@ -436,6 +512,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 var time = timestamp > 0
                     ? DateTimeOffset.FromUnixTimeSeconds(timestamp).LocalDateTime
                     : DateTime.Now;
+                // Already in our saved copy.
+                if (afterUnixMs > 0 && timestamp > 0 && timestamp * 1000L <= afterUnixMs)
+                    continue;
 
                 Ingest((XivChatType)logKind, SeString.Parse(sender), SeString.Parse(message), time, fromHistory: true,
                     source: (XivChatRelationKind)casterKind, target: (XivChatRelationKind)targetKind);
@@ -457,6 +536,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Framework.RunOnFrameworkThread(() =>
         {
             Store.ClearAll();
+            Archive.Clear();
             var n = LoadGameHistory();
             ChatGui.Print($"[XIVChatHub] Loaded {n} lines of chat history from the game.");
         });
@@ -722,6 +802,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void OnFrameworkUpdate(IFramework framework)
     {
         UpdateChatReady();
+        if (ChatReady && !chatRestored)
+            RestoreChat(); // loaded at the title screen: fill in once you're in
+        Archive.SaveOccasionally();
         Pads.Update(); // who you're targeting, for pads that follow your target
 
         // Enter, "/" or Reply would open the game's chat box: type in XIVChatHub instead whenever

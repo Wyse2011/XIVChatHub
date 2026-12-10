@@ -93,6 +93,9 @@ public class Configuration : IPluginConfiguration
     /// <summary>Put the window exactly where the game's chat log is in your HUD Layout, at its size.</summary>
     public bool FollowHudLayout { get; set; }
 
+    /// <summary>Save your chat to disk so updates, reloads and restarts don't wipe it.</summary>
+    public bool KeepChatBetweenSessions { get; set; } = true;
+
     /// <summary>Fade the window after a while with nothing happening (like the game's log).</summary>
     public FadeMode FadeMode { get; set; } = FadeMode.Off;
     public float FadeAfterSeconds { get; set; } = 15f;

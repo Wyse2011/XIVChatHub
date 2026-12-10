@@ -82,6 +82,8 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Open XIVChatHub when the plugin loads", c.OpenOnLoad, v => c.OpenOnLoad = v);
         changed |= Checkbox("Lock the chat window (no moving or resizing)", c.LockWindow, v => c.LockWindow = v);
         changed |= Checkbox("Keep the chat behind other plugin windows", c.StayBehindOtherWindows, v => c.StayBehindOtherWindows = v);
+        changed |= Checkbox("Keep my chat between updates, reloads and restarts", c.KeepChatBetweenSessions, v => c.KeepChatBetweenSessions = v);
+        Help("Saves a copy of your chat (per character) in the plugin's own folder, and puts it back when XIVChatHub starts. /cl clears it too.");
         changed |= Checkbox("Use the game's chat log position and size (HUD Layout)", c.FollowHudLayout, v => c.FollowHudLayout = v);
         Help("XIVChatHub sits exactly where the game's chat log is in your HUD Layout, at the same size (including your UI scale). " +
              "Move or resize it in the game's HUD Layout instead.");
