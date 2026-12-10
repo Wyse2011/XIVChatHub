@@ -320,7 +320,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Archive.Add(new ChatArchive.Line
             {
                 T = new DateTimeOffset(time).ToUnixTimeMilliseconds(),
-                K = (int)type,
+                K = (int)type & 0x7F,
                 S = Convert.ToBase64String(senderSe.Encode()),
                 M = Convert.ToBase64String(messageSe.Encode()),
                 Me = sentByMe,
@@ -481,7 +481,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     try
                     {
                         var msg = SeString.Parse(Convert.FromBase64String(l.M));
-                        Ingest((XivChatType)l.K, SeString.Parse(Convert.FromBase64String(l.S)), msg,
+                        Ingest((XivChatType)(l.K & 0x7F), SeString.Parse(Convert.FromBase64String(l.S)), msg,
                             DateTimeOffset.FromUnixTimeMilliseconds(l.T).LocalDateTime, fromHistory: true, sentByMe: l.Me,
                             source: (XivChatRelationKind)l.Src, target: (XivChatRelationKind)l.Dst);
                         var key = (l.K & 0x7F, msg.TextValue);
@@ -545,7 +545,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     savedTimes.Any(t => Math.Abs(t - timestamp) <= 3))
                     continue;
 
-                Ingest((XivChatType)logKind, SeString.Parse(sender), messageSe, time, fromHistory: true,
+                Ingest((XivChatType)(logKind & 0x7F), SeString.Parse(sender), messageSe, time, fromHistory: true,
                     source: (XivChatRelationKind)casterKind, target: (XivChatRelationKind)targetKind);
                 loaded++;
             }
