@@ -82,8 +82,8 @@ public class Configuration : IPluginConfiguration
     public bool ShowGameIcons { get; set; } = true;
     /// <summary>Party chat: show the speaker's party slot number before their name.</summary>
     public bool ShowPartyNumbers { get; set; } = true;
-    /// <summary>Mark people from other worlds with the game's cross-world icon.</summary>
-    public bool ShowCrossWorldMark { get; set; } = true;
+    /// <summary>Put the game's cross-world mark after the names of people from other worlds (off: the game doesn't either).</summary>
+    public bool ShowCrossWorldMarkOnNames { get; set; }
     /// <summary>How names are shown on messages (like the game's "Display names as").</summary>
     public NameFormat NameFormat { get; set; } = NameFormat.Full;
 

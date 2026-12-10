@@ -1794,7 +1794,7 @@ public sealed unsafe class ChatWindow : Window
             if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(e.SenderWorld))
                 ImGui.SetTooltip($"{e.Sender} · {e.SenderWorld}\n" +
                                  (inAll ? "Click to send them tells from here (ALL)" : "Click to whisper") + " · right-click for options");
-            if (Config.ShowCrossWorldMark && !string.IsNullOrEmpty(e.SenderWorld) &&
+            if (Config.ShowCrossWorldMarkOnNames && !string.IsNullOrEmpty(e.SenderWorld) &&
                 !string.Equals(e.SenderWorld, plugin.HomeWorldName, StringComparison.OrdinalIgnoreCase))
             {
                 ImGui.SameLine(0, 2);
@@ -2264,6 +2264,7 @@ public sealed unsafe class ChatWindow : Window
         if (!itemHoveredThisFrame)
             GameLinks.HideItemTooltip();
         itemHoveredThisFrame = false;
+        GameLinks.Tick();
     }
 
     /// <summary>XIVChatHub's own item box: where you keep it (also with Shift held).</summary>

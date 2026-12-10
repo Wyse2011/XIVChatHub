@@ -111,7 +111,7 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Keep the game's coloured words inside messages", c.GameTextColors, v => c.GameTextColors = v);
         changed |= Checkbox("Show the game's icons inside messages (role icons, gil…)", c.ShowGameIcons, v => c.ShowGameIcons = v);
         changed |= Checkbox("Party chat: show party slot numbers before names", c.ShowPartyNumbers, v => c.ShowPartyNumbers = v);
-        changed |= Checkbox("Mark people from other worlds with the cross-world icon", c.ShowCrossWorldMark, v => c.ShowCrossWorldMark = v);
+        changed |= Checkbox("Put the cross-world mark after names of people from other worlds", c.ShowCrossWorldMarkOnNames, v => c.ShowCrossWorldMarkOnNames = v);
         {
             var nf = (int)c.NameFormat;
             ImGui.SetNextItemWidth(260);
