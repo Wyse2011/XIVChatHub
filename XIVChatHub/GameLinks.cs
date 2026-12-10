@@ -41,19 +41,22 @@ public static unsafe class GameLinks
             var addon = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("ItemDetail").Address;
             if (tooltipItem == rawItemId)
             {
+                agent->Flag3 = 0; // keep it open while the mouse is over our link
                 if (addon != null && addon->IsVisible)
                     PlaceNearMouse(addon);
                 return true;
             }
 
-            agent->DetailKind = DetailKind.ItemId;
+            // What the game's own chat log sets when you hover an item link in it
+            // (the same approach Chat 2 uses).
+            agent->DetailKind = DetailKind.Item;
             agent->TypeOrId = rawItemId;
-            agent->ItemId = rawItemId;
             agent->Index = 0;
-            agent->Flag1 |= 1 << 1;
-            if (addon != null)
-                agent->AddonId = addon->Id;
-            agent->Show();
+            agent->Flag1 &= 0xEF;  // skip the "is it in your inventory" check
+            agent->Flag2 |= 1;     // show it
+            agent->Flag3 = 0;      // don't close when the mouse is over something else
+            if (!agent->IsAgentActive())
+                agent->Show();
             tooltipItem = rawItemId;
             tooltipShownTick = Environment.TickCount64;
             LastTooltipProblem = addon == null ? "the game hasn't loaded its item tooltip yet (hover any item in your inventory once)" : null;
@@ -75,7 +78,10 @@ public static unsafe class GameLinks
         {
             var agent = AgentItemDetail.Instance();
             if (agent != null)
+            {
+                agent->Flag2 &= 0xFE;
                 agent->Hide();
+            }
         }
         catch (Exception ex)
         {
