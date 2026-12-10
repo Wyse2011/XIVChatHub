@@ -489,12 +489,53 @@ public sealed unsafe class Plugin : IDalamudPlugin
             open = null;
         }
 
+        // Coloured words (the game's in-line colours in system messages).
+        var colorStack = new Stack<(System.Numerics.Vector4 Color, int Start)>();
+        void EndColor(int end)
+        {
+            if (colorStack.Count == 0) return;
+            var (c, start) = colorStack.Pop();
+            if (end > start)
+                (links ??= []).Add(new GameLink { Start = start, Length = end - start, Kind = GameLinkKind.Color, Color = c });
+            // The colour underneath carries on from here.
+            if (colorStack.Count > 0)
+            {
+                var (under, _) = colorStack.Pop();
+                colorStack.Push((under, end));
+            }
+        }
+
         foreach (var p in se.Payloads)
         {
+            if (p is UIForegroundPayload fg)
+            {
+                if (fg.IsEnabled && fg.ColorKey != 0)
+                {
+                    // Close the run of the colour underneath, then start this one.
+                    if (colorStack.Count > 0)
+                    {
+                        var (under, ustart) = colorStack.Pop();
+                        if (pos > ustart)
+                            (links ??= []).Add(new GameLink { Start = ustart, Length = pos - ustart, Kind = GameLinkKind.Color, Color = under });
+                        colorStack.Push((under, pos));
+                    }
+                    var rgba = fg.RGBA;
+                    var col = new System.Numerics.Vector4(((rgba >> 24) & 0xFF) / 255f, ((rgba >> 16) & 0xFF) / 255f,
+                                                          ((rgba >> 8) & 0xFF) / 255f, 1f);
+                    colorStack.Push((col, pos));
+                }
+                else
+                {
+                    EndColor(pos);
+                }
+            }
+
             switch (p)
             {
                 case ItemPayload or PlayerPayload or MapLinkPayload or PartyFinderPayload or DalamudLinkPayload or QuestPayload or StatusPayload:
                     Close(pos);
+        while (colorStack.Count > 0)
+            EndColor(pos);
                     open = p;
                     openStart = pos;
                     break;

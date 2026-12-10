@@ -27,6 +27,27 @@ public static unsafe class ItemLocations
         return n;
     }
 
+    private static readonly Dictionary<uint, System.Numerics.Vector4?> RarityCache = new();
+
+    /// <summary>The game's colour for an item's rarity (green, blue, purple, pink); null for plain white items.</summary>
+    public static System.Numerics.Vector4? RarityColor(uint itemId)
+    {
+        var id = BaseId(itemId);
+        if (RarityCache.TryGetValue(id, out var c))
+            return c;
+        var rarity = Plugin.DataManager.GetExcelSheet<Item>().GetRowOrDefault(id)?.Rarity ?? 1;
+        c = rarity switch
+        {
+            2 => Theme.Rgb(0xC0FFC0),
+            3 => Theme.Rgb(0x5990FF),
+            4 => Theme.Rgb(0xB38CFF),
+            7 => Theme.Rgb(0xFA89B6),
+            _ => null,
+        };
+        RarityCache[id] = c;
+        return c;
+    }
+
     /// <summary>Item ids may carry HQ (+1,000,000) or collectable (+500,000) markers.</summary>
     private static uint BaseId(uint id)
     {

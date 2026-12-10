@@ -72,6 +72,18 @@ public class Configuration : IPluginConfiguration
     /// <summary>Use the battle log's "who" filter for battle lines in ALL too.</summary>
     public bool BattleFilterInAll { get; set; } = true;
 
+    /// <summary>Item names in links use the game's rarity colours.</summary>
+    public bool ItemRarityColors { get; set; } = true;
+
+    /// <summary>Keep the game's own coloured words inside messages (e.g. amounts, names in system lines).</summary>
+    public bool GameTextColors { get; set; } = true;
+
+    /// <summary>Fade the window after a while with nothing happening (like the game's log).</summary>
+    public FadeMode FadeMode { get; set; } = FadeMode.Off;
+    public float FadeAfterSeconds { get; set; } = 15f;
+    /// <summary>How visible it stays when faded (0 = gone, 1 = no fade).</summary>
+    public float FadeOpacity { get; set; } = 0.15f;
+
     /// <summary>Keep XIVChatHub on screen in GPose (Dalamud hides plugin windows there by default).</summary>
     public bool ShowInGpose { get; set; } = true;
 
@@ -263,4 +275,13 @@ public sealed class Note
     public string Group { get; set; } = "";
     public string Text { get; set; } = "";
     public bool Pinned { get; set; }
+}
+
+public enum FadeMode
+{
+    Off,
+    /// <summary>Backgrounds fade; text stays readable (like the game).</summary>
+    Backgrounds,
+    /// <summary>The whole window fades.</summary>
+    Everything,
 }

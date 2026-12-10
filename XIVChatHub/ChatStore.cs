@@ -33,7 +33,7 @@ public sealed class ChatEntry
     public IReadOnlyList<GameLink> Items { get; init; } = [];
 }
 
-public enum GameLinkKind { Item, Player, Map, PartyFinder, Plugin, Quest, Status }
+public enum GameLinkKind { Item, Player, Map, PartyFinder, Plugin, Quest, Status, Color }
 
 /// <summary>A clickable link inside a chat line, kept from the game's message.</summary>
 public sealed class GameLink
@@ -59,6 +59,9 @@ public sealed class GameLink
     public string? Plugin { get; init; }
     public uint CommandId { get; init; }
     public Dalamud.Game.Text.SeStringHandling.SeString? Message { get; init; }
+
+    /// <summary>For <see cref="GameLinkKind.Color"/>: the game's colour for these words (not a link).</summary>
+    public System.Numerics.Vector4 Color { get; init; }
 }
 
 public sealed class WhisperThread
@@ -152,6 +155,9 @@ public sealed class ChatStore
     /// True for lines read from the game's existing log on load: they fill channels and whisper
     /// tabs but don't count as unread or trigger whisper alerts.
     /// </param>
+    /// <summary>When the last (non-battle) line arrived, for fading the window when idle.</summary>
+    public long LastAddTick { get; private set; }
+
     public void Add(ChatEntry entry, string? whisperKey, bool fromHistory = false)
     {
         lock (Lock)
@@ -194,6 +200,8 @@ public sealed class ChatStore
             }
 
             LastSeen[(int)entry.Type] = entry;
+            if (channel != ChannelId.Battle && !fromHistory)
+                LastAddTick = Environment.TickCount64;
 
             // Pads look through everything players said (including your own lines).
             if (!string.IsNullOrEmpty(entry.Sender))

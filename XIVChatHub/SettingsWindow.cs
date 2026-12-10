@@ -102,6 +102,38 @@ public sealed class SettingsWindow : Window
         Help("Enter opens the box, Enter sends and closes it, so your keys go back to the game. " +
              "Enter on an empty box always closes it. Long posts keep the box open until every part is sent.");
         changed |= Checkbox("Hovering an item shows the game's own item tooltip", c.GameItemTooltip, v => c.GameItemTooltip = v);
+        changed |= Checkbox("Item names use the game's rarity colours (green, blue, purple…)", c.ItemRarityColors, v => c.ItemRarityColors = v);
+        changed |= Checkbox("Keep the game's coloured words inside messages", c.GameTextColors, v => c.GameTextColors = v);
+
+        ImGui.Spacing();
+        ImGui.TextUnformatted("Fade the window when nothing's happening:");
+        {
+            var fm = (int)c.FadeMode;
+            ImGui.SetNextItemWidth(260);
+            if (ImGui.Combo("##fademode", ref fm, ["Never", "Backgrounds only (text stays)", "The whole window"], 3))
+            {
+                c.FadeMode = (FadeMode)fm;
+                changed = true;
+            }
+            if (c.FadeMode != FadeMode.Off)
+            {
+                var secs = c.FadeAfterSeconds;
+                ImGui.SetNextItemWidth(260);
+                if (ImGui.SliderFloat("After##fadeafter", ref secs, 3f, 120f, "%.0f seconds"))
+                {
+                    c.FadeAfterSeconds = secs;
+                    changed = true;
+                }
+                var op = c.FadeOpacity * 100f;
+                ImGui.SetNextItemWidth(260);
+                if (ImGui.SliderFloat("Faded to##fadeop", ref op, 0f, 90f, "%.0f%%"))
+                {
+                    c.FadeOpacity = op / 100f;
+                    changed = true;
+                }
+            }
+            Help("Comes straight back when a message arrives, you hover it, or you start typing.");
+        }
         Help("The full in-game tooltip, including anything other plugins add to it (prices, where you keep it…). " +
              "Hold Shift (or untick this) for XIVChatHub's own box listing where you keep the item.");
         changed |= Checkbox("In ALL, clicking a name sends them tells from ALL", c.ClickNameTellsInAll, v => c.ClickNameTellsInAll = v);

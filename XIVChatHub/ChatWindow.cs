@@ -25,7 +25,49 @@ public sealed unsafe class ChatWindow : Window
 
     private readonly Plugin plugin;
     private Configuration Config => plugin.Config;
-    private Theme T => plugin.Config.Theme;
+    private Theme T => fadedTheme ?? plugin.Config.Theme;
+
+    // ---- fading when idle (like the game's log window)
+    private Theme? fadedTheme;
+    private float fadeAmount = 1f;   // 1 = fully shown
+    private bool fadeAlphaPushed;
+    private bool hoveredLastFrame;
+    private long lastInteractTick = Environment.TickCount64;
+
+    private void UpdateFade()
+    {
+        fadedTheme = null;
+        if (Config.FadeMode == FadeMode.Off)
+        {
+            fadeAmount = 1f;
+            return;
+        }
+        var now = Environment.TickCount64;
+        if (IsTyping || hoveredLastFrame || refocusInput || ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopupId | ImGuiPopupFlags.AnyPopupLevel))
+            lastInteractTick = now;
+        var lastActive = Math.Max(lastInteractTick, Store.LastAddTick);
+        var awake = now - lastActive < Math.Max(1f, Config.FadeAfterSeconds) * 1000f;
+        var target = awake ? 1f : Math.Clamp(Config.FadeOpacity, 0f, 1f);
+        var dt = ImGui.GetIO().DeltaTime;
+        fadeAmount += (target - fadeAmount) * Math.Min(1f, dt * (awake ? 12f : 3f));
+        if (fadeAmount > 0.995f)
+        {
+            fadeAmount = 1f;
+            return;
+        }
+        if (Config.FadeMode == FadeMode.Backgrounds)
+        {
+            var t = plugin.Config.Theme.Clone();
+            Vector4 F(Vector4 c) => c with { W = c.W * fadeAmount };
+            t.RailBackground = F(t.RailBackground);
+            t.MainBackground = F(t.MainBackground);
+            t.HeaderBackground = F(t.HeaderBackground);
+            t.InputBackground = F(t.InputBackground);
+            t.Divider = F(t.Divider);
+            t.ButtonIdle = F(t.ButtonIdle);
+            fadedTheme = t;
+        }
+    }
     private ChatStore Store => plugin.Store;
 
     private string input = string.Empty;
@@ -211,8 +253,14 @@ public sealed unsafe class ChatWindow : Window
         if (!movingWindow)
             Position = null;
 
+        UpdateFade();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, T.MainBackground);
+        if (Config.FadeMode == FadeMode.Everything && fadeAmount < 1f)
+        {
+            ImGui.PushStyleVar(ImGuiStyleVar.Alpha, Math.Max(0.02f, fadeAmount));
+            fadeAlphaPushed = true;
+        }
     }
 
     /// <summary>Not before you're in the game and its chat log has shown up.</summary>
@@ -222,6 +270,11 @@ public sealed unsafe class ChatWindow : Window
     {
         ImGui.PopStyleColor();
         ImGui.PopStyleVar();
+        if (fadeAlphaPushed)
+        {
+            ImGui.PopStyleVar();
+            fadeAlphaPushed = false;
+        }
         LetGameWindowsShowOnTop();
     }
 
@@ -352,6 +405,8 @@ public sealed unsafe class ChatWindow : Window
     {
         lastWinMin = ImGui.GetWindowPos();
         lastWinMax = lastWinMin + ImGui.GetWindowSize();
+        hoveredLastFrame = ImGui.IsMouseHoveringRect(lastWinMin, lastWinMax, false) &&
+                           ImGui.IsWindowHovered(ImGuiHoveredFlags.RootAndChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByPopup);
         chatRootWindow = ImGuiP.GetCurrentWindow().Handle;
         lock (Store.Lock)
         {
@@ -1198,6 +1253,7 @@ public sealed unsafe class ChatWindow : Window
             else
                 DrawMessages(messages, isAll: view.Channel == ChannelId.General, showTags: currentPad != null);
 
+            HandleScrollKeys();
             if (scrollToBottom || ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 4f)
                 ImGui.SetScrollHereY(1f);
             scrollToBottom = false;
@@ -1208,6 +1264,23 @@ public sealed unsafe class ChatWindow : Window
         DrawInput(view, thread);
 
         ImGui.EndChild();
+    }
+
+    /// <summary>Page Up / Page Down scroll the log (also while typing); Ctrl+Home / Ctrl+End jump to the top / newest.</summary>
+    private void HandleScrollKeys()
+    {
+        if (!IsTyping && !hoveredLastFrame)
+            return;
+        var io = ImGui.GetIO();
+        var page = ImGui.GetWindowHeight() * 0.85f;
+        if (ImGui.IsKeyPressed(ImGuiKey.PageUp))
+            ImGui.SetScrollY(MathF.Max(0f, ImGui.GetScrollY() - page));
+        else if (ImGui.IsKeyPressed(ImGuiKey.PageDown))
+            ImGui.SetScrollY(MathF.Min(ImGui.GetScrollMaxY(), ImGui.GetScrollY() + page));
+        else if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Home))
+            ImGui.SetScrollY(0f);
+        else if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.End))
+            scrollToBottom = true;
     }
 
     private void DrawHeader(ViewKey view, WhisperThread? thread)
@@ -1561,7 +1634,11 @@ public sealed unsafe class ChatWindow : Window
             {
                 var it = items[li];
                 for (var k = Math.Max(0, it.Start); k < Math.Min(text.Length, it.Start + it.Length); k++)
+                {
+                    // Game colours only tint plain words; links and alert words keep their look.
+                    if (it.Kind == GameLinkKind.Color && kinds[k] != KindNormal) continue;
                     kinds[k] = (byte)(KindLinkBase + li);
+                }
             }
         return kinds;
     }
@@ -1741,9 +1818,16 @@ public sealed unsafe class ChatWindow : Window
     /// <summary>One piece of a game link (item, player, map flag, Party Finder, plugin link…).</summary>
     private void DrawGameLinkPiece(ImDrawListPtr dl, Vector2 p, string piece, Vector4 color, GameLink link)
     {
+        if (link.Kind == GameLinkKind.Color)
+        {
+            Txt(dl, p, Config.GameTextColors ? link.Color with { W = color.W } : color, piece);
+            return;
+        }
         var sz = ImGui.CalcTextSize(piece, false, -1f);
         var hovered = ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(p, p + sz) && !suggestionsHovered;
-        var baseCol = link.Kind is GameLinkKind.Map or GameLinkKind.PartyFinder or GameLinkKind.Plugin ? T.LinkColor : color;
+        var baseCol = link.Kind is GameLinkKind.Map or GameLinkKind.PartyFinder or GameLinkKind.Plugin ? T.LinkColor
+                    : link.Kind == GameLinkKind.Item && Config.ItemRarityColors && ItemLocations.RarityColor(link.Id) is { } rc ? rc
+                    : color;
         var col = hovered ? Vector4.Lerp(baseCol, Vector4.One, 0.35f) with { W = baseCol.W } : baseCol;
         Txt(dl, p, col, piece);
         if (hovered || link.Kind is GameLinkKind.Map or GameLinkKind.PartyFinder or GameLinkKind.Plugin)
@@ -3809,7 +3893,16 @@ public sealed unsafe class ChatWindow : Window
         if (shell == null)
             return "Message your active game channel, or type a /command";
         if (shell->ChatType == 0)
-            return "Message your current tell";
+        {
+            var agent = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentChatLog.Instance();
+            var who = agent != null ? agent->TellPlayerName.ToString() : "";
+            if (string.IsNullOrWhiteSpace(who))
+                return "Message your current tell";
+            var world = agent->TellWorldId > 0
+                ? Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.World>().GetRowOrDefault(agent->TellWorldId)?.Name.ExtractText()
+                : null;
+            return $"Tell @{who}{(string.IsNullOrEmpty(world) ? "" : "@" + world)}";
+        }
         var ch = GameActiveChannel();
         if (ch is not { } id)
             return "Message your active game channel, or type a /command";
