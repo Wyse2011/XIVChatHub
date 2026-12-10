@@ -82,7 +82,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         CommandManager.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history. \"/xivchathub lock\" / \"unlock\" locks the window in place. \"/xivchathub guide\" opens the Command Guide. \"/xivchathub notes\" opens your Notebook. \"/xivchathub help\" shows how everything works.",
+            HelpMessage = "Toggle the XIVChatHub window. \"/xivchathub config\" opens settings. \"/xivchathub tell Name@World\" opens a whisper tab. \"/xivchathub reload\" re-reads the game's chat history. \"/xivchathub lock\" / \"unlock\" locks the window in place. \"/xivchathub guide\" opens the Command Guide. \"/xivchathub notes\" opens your Notebook. \"/xivchathub next\" / \"prev\" switch chats and \"/xivchathub type\" starts typing (handy on a hotbar for controllers). \"/xivchathub help\" shows how everything works.",
         });
         CommandManager.AddHandler(ShortCommand, new CommandInfo(OnCommand)
         {
@@ -159,6 +159,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (a.Equals("notes", StringComparison.OrdinalIgnoreCase) || a.Equals("notebook", StringComparison.OrdinalIgnoreCase))
         {
             NotesWindow.Toggle();
+            return;
+        }
+
+        if (a.Equals("next", StringComparison.OrdinalIgnoreCase) || a.Equals("prev", StringComparison.OrdinalIgnoreCase))
+        {
+            ChatWindow.CycleView(a.Equals("next", StringComparison.OrdinalIgnoreCase) ? 1 : -1);
+            return;
+        }
+
+        if (a.Equals("type", StringComparison.OrdinalIgnoreCase))
+        {
+            ChatWindow.FocusInput();
             return;
         }
 
@@ -261,6 +273,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             whisperKey = string.IsNullOrEmpty(senderWorld) ? senderName : $"{senderName}@{senderWorld}";
         }
 
+        var links = FindLinks(messageSe, out var shownText);
         var entry = new ChatEntry
         {
             Time = time,
@@ -273,8 +286,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             SenderWorld = outgoing || (sentByMe && string.IsNullOrEmpty(senderWorld)) ? MyHomeWorld() : senderWorld,
             Target = outgoing ? senderName : "",
             TargetWorld = outgoing ? senderWorld : "",
-            Text = messageSe.TextValue,
-            Items = FindLinks(messageSe),
+            Text = shownText,
+            Items = links,
+            SenderPrefix = SenderMarks(senderSe.TextValue),
             Outgoing = outgoing,
             FromSelf = sentByMe || outgoing,
         };
@@ -389,6 +403,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     Store.GetOrCreateThread(value);
                     Store.Select(ViewKey.OfWhisper(value));
                     break;
+                case 'f' when int.TryParse(value, out var fid) && Config.Feeds.Any(f => f.Id == fid):
+                    Store.Select(ViewKey.OfFeed(fid));
+                    break;
                 case 'p' when int.TryParse(value, out var id) && Pads.Get(id) != null:
                     Store.Select(ViewKey.OfPad(id));
                     break;
@@ -462,8 +479,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// Every game link in a message (items, players, map flags, Party Finder, quests, statuses,
     /// plugin links) and where it sits in the plain text.
     /// </summary>
-    private static IReadOnlyList<GameLink> FindLinks(SeString se)
+    /// <summary>Party slot numbers and similar game marks at the start of a sender's name.</summary>
+    private static string SenderMarks(string sender)
     {
+        var i = 0;
+        while (i < sender.Length && sender[i] >= '\uE000' && sender[i] <= '\uF8FF') i++;
+        return sender[..i];
+    }
+
+    /// <summary>Space kept in the text where a game icon is drawn.</summary>
+    public const string IconSpace = "\u00A0\u00A0\u00A0\u00A0";
+
+    private static IReadOnlyList<GameLink> FindLinks(SeString se, out string shownText)
+    {
+        var text = new System.Text.StringBuilder();
         List<GameLink>? links = null;
         var pos = 0;
         Payload? open = null;
@@ -543,16 +572,25 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     Close(pos);
                     break;
             }
-            if (p is ITextProvider tp)
+            if (p is IconPayload icon)
+            {
+                (links ??= []).Add(new GameLink { Start = pos, Length = IconSpace.Length, Kind = GameLinkKind.Icon, IconId = (uint)icon.Icon });
+                text.Append(IconSpace);
+                pos += IconSpace.Length;
+            }
+            else if (p is ITextProvider tp)
+            {
+                text.Append(tp.Text);
                 pos += tp.Text?.Length ?? 0;
+            }
         }
         Close(pos);
 
-        // Only trust the positions if they add up to the same text the window shows.
-        if (links == null || pos != se.TextValue.Length)
-            return [];
-        return links;
+        shownText = text.ToString();
+        return links ?? (IReadOnlyList<GameLink>)[];
     }
+
+    public string HomeWorldName => MyHomeWorld();
 
     private static string MyHomeWorld() => PlayerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";
 

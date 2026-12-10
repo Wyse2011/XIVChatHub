@@ -82,6 +82,9 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Open XIVChatHub when the plugin loads", c.OpenOnLoad, v => c.OpenOnLoad = v);
         changed |= Checkbox("Lock the chat window (no moving or resizing)", c.LockWindow, v => c.LockWindow = v);
         changed |= Checkbox("Keep the chat behind other plugin windows", c.StayBehindOtherWindows, v => c.StayBehindOtherWindows = v);
+        changed |= Checkbox("Use the game's chat log position and size (HUD Layout)", c.FollowHudLayout, v => c.FollowHudLayout = v);
+        Help("XIVChatHub sits exactly where the game's chat log is in your HUD Layout, at the same size (including your UI scale). " +
+             "Move or resize it in the game's HUD Layout instead.");
         Help("Like the game's own chat: windows and buttons from other plugins (Lifestream, etc.) stay on top, " +
              "even while you're typing here. Untick to bring the chat to the front when you use it.");
 
@@ -104,6 +107,18 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Hovering an item shows the game's own item tooltip", c.GameItemTooltip, v => c.GameItemTooltip = v);
         changed |= Checkbox("Item names use the game's rarity colours (green, blue, purple…)", c.ItemRarityColors, v => c.ItemRarityColors = v);
         changed |= Checkbox("Keep the game's coloured words inside messages", c.GameTextColors, v => c.GameTextColors = v);
+        changed |= Checkbox("Show the game's icons inside messages (role icons, gil…)", c.ShowGameIcons, v => c.ShowGameIcons = v);
+        changed |= Checkbox("Party chat: show party slot numbers before names", c.ShowPartyNumbers, v => c.ShowPartyNumbers = v);
+        changed |= Checkbox("Mark people from other worlds with the cross-world icon", c.ShowCrossWorldMark, v => c.ShowCrossWorldMark = v);
+        {
+            var nf = (int)c.NameFormat;
+            ImGui.SetNextItemWidth(260);
+            if (ImGui.Combo("Display names as", ref nf, ["Full name (Wyse Ker'rac)", "Surname shortened (Wyse K.)", "Forename shortened (W. Ker'rac)", "Initials (W. K.)"], 4))
+            {
+                c.NameFormat = (NameFormat)nf;
+                changed = true;
+            }
+        }
 
         ImGui.Spacing();
         ImGui.TextUnformatted("Fade the window when nothing's happening:");

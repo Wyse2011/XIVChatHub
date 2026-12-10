@@ -78,6 +78,21 @@ public class Configuration : IPluginConfiguration
     /// <summary>Keep the game's own coloured words inside messages (e.g. amounts, names in system lines).</summary>
     public bool GameTextColors { get; set; } = true;
 
+    /// <summary>Draw the game's little icons inside messages (role icons, gil…).</summary>
+    public bool ShowGameIcons { get; set; } = true;
+    /// <summary>Party chat: show the speaker's party slot number before their name.</summary>
+    public bool ShowPartyNumbers { get; set; } = true;
+    /// <summary>Mark people from other worlds with the game's cross-world icon.</summary>
+    public bool ShowCrossWorldMark { get; set; } = true;
+    /// <summary>How names are shown on messages (like the game's "Display names as").</summary>
+    public NameFormat NameFormat { get; set; } = NameFormat.Full;
+
+    /// <summary>Feeds: ALL-style views with their own filters (like the game's extra log tabs).</summary>
+    public List<FeedConfig> Feeds { get; set; } = new();
+
+    /// <summary>Put the window exactly where the game's chat log is in your HUD Layout, at its size.</summary>
+    public bool FollowHudLayout { get; set; }
+
     /// <summary>Fade the window after a while with nothing happening (like the game's log).</summary>
     public FadeMode FadeMode { get; set; } = FadeMode.Off;
     public float FadeAfterSeconds { get; set; } = 15f;
@@ -284,4 +299,33 @@ public enum FadeMode
     Backgrounds,
     /// <summary>The whole window fades.</summary>
     Everything,
+}
+
+public enum NameFormat
+{
+    Full,
+    /// <summary>Wyse K.</summary>
+    SurnameShort,
+    /// <summary>W. Ker'rac</summary>
+    ForenameShort,
+    /// <summary>W. K.</summary>
+    Initials,
+}
+
+/// <summary>A feed: everything of the chosen kinds, in one view.</summary>
+public sealed class FeedConfig
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "Feed";
+    public System.Numerics.Vector4 Color { get; set; } = new(0.55f, 0.75f, 1f, 1f);
+    /// <summary>ChatKinds keys shown in this feed.</summary>
+    public HashSet<string> Shown { get; set; } = new();
+    /// <summary>Show lines of types XIVChatHub doesn't have a name for.</summary>
+    public bool ShowOther { get; set; }
+
+    public bool Shows(ChatEntry e)
+    {
+        var kind = ChatKinds.ForType((int)e.Type);
+        return kind != null ? Shown.Contains(kind.Key) : ShowOther;
+    }
 }

@@ -253,6 +253,19 @@ public sealed unsafe class ChatWindow : Window
         if (!movingWindow)
             Position = null;
 
+        // Sit exactly where the game's chat log is (HUD Layout), at its size.
+        if (Config.FollowHudLayout && !movingWindow && GameLinks.ChatLogRect() is { } hud)
+        {
+            Position = ImGui.GetMainViewport().Pos + hud.Pos;
+            PositionCondition = ImGuiCond.Always;
+            Size = hud.Size / Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+            SizeCondition = ImGuiCond.Always;
+        }
+        else if (SizeCondition == ImGuiCond.Always)
+        {
+            SizeCondition = ImGuiCond.FirstUseEver;
+        }
+
         UpdateFade();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, T.MainBackground);
@@ -471,6 +484,8 @@ public sealed unsafe class ChatWindow : Window
         {
             foreach (var def in Channels.All)
             {
+                if (def.Id != ChannelId.General)
+                    DrawFeedButtonsOnce();
                 if (!ShouldShowChannel(def.Id))
                     continue;
 
@@ -489,6 +504,8 @@ public sealed unsafe class ChatWindow : Window
                     ImGui.OpenPopup($"ctx_ch{def.Id}");
                 if (ImGui.BeginPopup($"ctx_ch{def.Id}"))
                 {
+                    if (def.Id == ChannelId.General && ImGui.MenuItem("New feed (your own filtered ALL)"))
+                        CreateFeed();
                     if (ImGui.MenuItem("Mark as read"))
                         Store.MarkRead(view);
                     if (def.Id is not ChannelId.General and not ChannelId.System and not ChannelId.Battle &&
@@ -806,6 +823,205 @@ public sealed unsafe class ChatWindow : Window
             ImGui.SetTooltip(tooltip);
 
         return new FooterResult(clicked && !disabled, active && !disabled);
+    }
+
+    // ------------------------------------------------------------------ keyboard / controller
+
+    /// <summary>Every chat on the rail, top to bottom (for Ctrl+Tab and "/xivchathub next").</summary>
+    private List<ViewKey> RailOrder()
+    {
+        var list = new List<ViewKey> { ViewKey.Of(ChannelId.General) };
+        list.AddRange(Config.Feeds.Select(f => ViewKey.OfFeed(f.Id)));
+        list.AddRange(Channels.All.Where(d => d.Id != ChannelId.General && ShouldShowChannel(d.Id)).Select(d => ViewKey.Of(d.Id)));
+        list.AddRange(Store.WhisperOrder.Select(t => ViewKey.OfWhisper(t.Key)));
+        list.AddRange(plugin.Pads.Pads.Select(p => ViewKey.OfPad(p.Id)));
+        return list;
+    }
+
+    /// <summary>Moves to the next (or previous) chat on the rail.</summary>
+    public void CycleView(int step)
+    {
+        var list = RailOrder();
+        if (list.Count == 0) return;
+        var i = list.IndexOf(Store.Selected);
+        i = ((i < 0 ? 0 : i + step) % list.Count + list.Count) % list.Count;
+        Store.Select(list[i]);
+        IsOpen = true;
+    }
+
+    /// <summary>Starts typing (for a hotbar macro / controller).</summary>
+    public void FocusInput()
+    {
+        IsOpen = true;
+        refocusInput = true;
+    }
+
+    private static readonly ChannelId[] CycleChannels =
+        [ChannelId.Say, ChannelId.Party, ChannelId.FreeCompany, ChannelId.Alliance, ChannelId.Yell, ChannelId.Shout,
+         ChannelId.Ls1, ChannelId.Ls2, ChannelId.Ls3, ChannelId.Ls4, ChannelId.Ls5, ChannelId.Ls6, ChannelId.Ls7, ChannelId.Ls8,
+         ChannelId.Cwls1, ChannelId.Cwls2, ChannelId.Cwls3, ChannelId.Cwls4, ChannelId.Cwls5, ChannelId.Cwls6, ChannelId.Cwls7, ChannelId.Cwls8,
+         ChannelId.Novice];
+
+    /// <summary>
+    /// Ctrl+Tab / Ctrl+Shift+Tab: next / previous chat on the rail.
+    /// Alt+Up / Alt+Down (in ALL): cycle the game channel ALL sends to, like the game's "cycle chat mode".
+    /// </summary>
+    private void HandleViewKeys()
+    {
+        if (!IsTyping) return;
+        var io = ImGui.GetIO();
+        if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Tab, false))
+        {
+            CycleView(io.KeyShift ? -1 : 1);
+            refocusInput = true;
+            return;
+        }
+        if (io.KeyAlt && Store.Selected.Channel == ChannelId.General && Store.Selected.Whisper == null &&
+            (ImGui.IsKeyPressed(ImGuiKey.UpArrow) || ImGui.IsKeyPressed(ImGuiKey.DownArrow)))
+        {
+            var step = ImGui.IsKeyPressed(ImGuiKey.DownArrow) ? 1 : -1;
+            // Only channels you're actually in (seen activity), plus the everyday ones.
+            var usable = CycleChannels.Where(c => c is ChannelId.Say or ChannelId.Party or ChannelId.FreeCompany or ChannelId.Yell or ChannelId.Shout ||
+                                                  Store.HasActivity(c)).ToList();
+            var cur = GameActiveChannel();
+            var i = cur is { } c0 ? usable.IndexOf(c0) : -1;
+            i = ((i + step) % usable.Count + usable.Count) % usable.Count;
+            allTellTarget = null;
+            SwitchChannel(usable[i], ViewKey.Of(ChannelId.General));
+        }
+    }
+
+    // ------------------------------------------------------------------ feeds
+
+    private int feedButtonsFrame = -1;
+    private int? editingFeed;
+    private bool openFeedEditor;
+
+    private FeedConfig? CurrentFeed(ViewKey view) =>
+        view.Feed is { } id ? Config.Feeds.FirstOrDefault(f => f.Id == id) : null;
+
+    private void CreateFeed()
+    {
+        var id = Config.Feeds.Count == 0 ? 1 : Config.Feeds.Max(f => f.Id) + 1;
+        var feed = new FeedConfig
+        {
+            Id = id,
+            Name = $"Feed {id}",
+            // Start from what ALL shows now.
+            Shown = ChatKinds.All.Where(k => !Config.HiddenInAll!.Contains(k.Key)).Select(k => k.Key).ToHashSet(),
+        };
+        Config.Feeds.Add(feed);
+        Config.Save();
+        Store.Select(ViewKey.OfFeed(id));
+        editingFeed = id;
+        openFeedEditor = true;
+    }
+
+    /// <summary>Feed buttons sit right under ALL.</summary>
+    private void DrawFeedButtonsOnce()
+    {
+        var frame = ImGui.GetFrameCount();
+        if (feedButtonsFrame == frame)
+            return;
+        feedButtonsFrame = frame;
+
+        foreach (var f in Config.Feeds.ToList())
+        {
+            var view = ViewKey.OfFeed(f.Id);
+            var selected = Store.Selected == view;
+            var shortName = f.Name.Length <= 3 ? f.Name.ToUpperInvariant() : f.Name[..3].ToUpperInvariant();
+            var r = RailButton($"feed{f.Id}", WideRail ? f.Name : shortName, $"{f.Name} (feed)", f.Color, selected, 0, false, 0,
+                draft: HasDraft(view));
+            if (r.Clicked)
+                Store.Select(view);
+            if (r.RightClicked)
+                ImGui.OpenPopup($"ctx_feed{f.Id}");
+            if (ImGui.BeginPopup($"ctx_feed{f.Id}"))
+            {
+                if (ImGui.MenuItem("Choose what it shows…"))
+                {
+                    editingFeed = f.Id;
+                    openFeedEditor = true;
+                }
+                var name = f.Name;
+                ImGui.SetNextItemWidth(180);
+                if (ImGui.InputText("Name##feedname", ref name, 40))
+                    f.Name = name.Length == 0 ? "Feed" : name;
+                if (ImGui.IsItemDeactivatedAfterEdit()) Config.Save();
+                if (ImGui.BeginMenu("Colour"))
+                {
+                    var c = f.Color;
+                    if (ImGui.ColorPicker4($"##feedcol{f.Id}", ref c, ImGuiColorEditFlags.NoSidePreview))
+                        f.Color = c;
+                    if (ImGui.IsItemDeactivatedAfterEdit()) Config.Save();
+                    ImGui.EndMenu();
+                }
+                ImGui.Separator();
+                if (ImGui.MenuItem("Delete feed"))
+                {
+                    Config.Feeds.Remove(f);
+                    if (Store.Selected.Feed == f.Id)
+                        Store.Select(ViewKey.Of(ChannelId.General));
+                    Config.Save();
+                }
+                ImGui.EndPopup();
+            }
+        }
+        DrawFeedEditor();
+    }
+
+    private void DrawFeedEditor()
+    {
+        if (openFeedEditor)
+        {
+            ImGui.OpenPopup("##feededitor");
+            openFeedEditor = false;
+        }
+        ImGui.SetNextWindowSizeConstraints(new Vector2(320, 200), new Vector2(520, 640));
+        if (!ImGui.BeginPopup("##feededitor"))
+            return;
+        var f = Config.Feeds.FirstOrDefault(x => x.Id == editingFeed);
+        if (f == null)
+        {
+            ImGui.CloseCurrentPopup();
+            ImGui.EndPopup();
+            return;
+        }
+        ImGui.TextColored(f.Color, f.Name);
+        ImGui.TextColored(T.MutedText, "Tick what this feed shows.");
+        ImGui.Separator();
+        var changed = false;
+        foreach (var cat in ChatKinds.Categories)
+        {
+            var kinds = ChatKinds.All.Where(k => k.Category == cat).ToList();
+            if (kinds.Count == 0) continue;
+            var all = kinds.All(k => f.Shown.Contains(k.Key));
+            if (ImGui.Checkbox($"{cat}##cat{cat}", ref all))
+            {
+                foreach (var k in kinds) { if (all) f.Shown.Add(k.Key); else f.Shown.Remove(k.Key); }
+                changed = true;
+            }
+            ImGui.Indent();
+            foreach (var k in kinds)
+            {
+                var on = f.Shown.Contains(k.Key);
+                if (ImGui.Checkbox($"{k.Name}##k{k.Key}", ref on))
+                {
+                    if (on) f.Shown.Add(k.Key); else f.Shown.Remove(k.Key);
+                    changed = true;
+                }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("e.g. " + k.Example);
+            }
+            ImGui.Unindent();
+        }
+        var other = f.ShowOther;
+        if (ImGui.Checkbox("Anything else", ref other))
+        {
+            f.ShowOther = other;
+            changed = true;
+        }
+        if (changed) Config.Save();
+        ImGui.EndPopup();
     }
 
     private bool ShouldShowChannel(ChannelId id)
@@ -1245,6 +1461,7 @@ public sealed unsafe class ChatWindow : Window
             IReadOnlyList<ChatEntry> messages =
                 currentPad != null ? Store.PlayerLines.Where(e => plugin.Pads.Shows(currentPad, e)).ToList()
                 : thread != null ? thread.Messages
+                : CurrentFeed(view) is { } feed ? Store.Everything.Where(feed.Shows).ToList()
                 : Store.Messages(view.Channel!.Value);
             if (currentPad != null && messages.Count == 0)
                 ImGui.TextColored(T.MutedText, currentPad.People.Count == 0 && !currentPad.FollowTarget
@@ -1351,6 +1568,15 @@ public sealed unsafe class ChatWindow : Window
         {
             var def = Channels.Get(view.Channel!.Value);
             var color = def.Id == ChannelId.General ? T.HeaderText : T.ChannelColor(def.Id);
+            if (CurrentFeed(view) is { } hf)
+            {
+                Title(T.MutedText, "#");
+                ImGui.SameLine(0, 4);
+                Title(hf.Color, hf.Name.ToLowerInvariant().Replace(' ', '-'), exact: true);
+                Sub(T.MutedText, $"feed · {hf.Shown.Count} kinds of line · typing goes to your game chat channel · right-click its button to change", 12);
+                ImGui.SetCursorScreenPos(p + new Vector2(0, headerHeight + 1));
+                return;
+            }
             Title(T.MutedText, "#");
             ImGui.SameLine(0, 4);
             Title(color, def.Id == ChannelId.General ? "all" : def.Name.ToLowerInvariant().Replace(' ', '-'));
@@ -1379,7 +1605,7 @@ public sealed unsafe class ChatWindow : Window
             var e = messages[i];
 
             // Types hidden after they were stored disappear right away.
-            if (isAll && !Config.ShowInAll((int)e.Type, e.Text))
+            if (isAll && Store.Selected.Feed == null && !Config.ShowInAll((int)e.Type, e.Text))
                 continue;
             // Battle lines: only the people you picked (in the Battle log, and in ALL if set).
             if ((battleView || (isAll && Config.BattleFilterInAll)) && !Battle.Shows(e, Config))
@@ -1503,7 +1729,12 @@ public sealed unsafe class ChatWindow : Window
         }
         else
         {
-            WithOutline(pc, () => Label(pc?.Color ?? channelColor, e.Sender, exact: pc != null));
+            if (Config.ShowPartyNumbers && e.SenderPrefix.Length > 0)
+            {
+                Label(channelColor, e.SenderPrefix);
+                ImGui.SameLine(0, 2);
+            }
+            WithOutline(pc, () => Label(pc?.Color ?? channelColor, FormatName(e.Sender), exact: pc != null));
             var inAll = Store.Selected.Channel == ChannelId.General && Config.ClickNameTellsInAll;
             if (ImGui.IsItemClicked(ImGuiMouseButton.Left) && !suggestionsHovered && !string.IsNullOrEmpty(e.SenderWorld))
             {
@@ -1513,6 +1744,13 @@ public sealed unsafe class ChatWindow : Window
             if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(e.SenderWorld))
                 ImGui.SetTooltip($"{e.Sender} · {e.SenderWorld}\n" +
                                  (inAll ? "Click to send them tells from here (ALL)" : "Click to whisper") + " · right-click for options");
+            if (Config.ShowCrossWorldMark && !string.IsNullOrEmpty(e.SenderWorld) &&
+                !string.Equals(e.SenderWorld, plugin.HomeWorldName, StringComparison.OrdinalIgnoreCase))
+            {
+                ImGui.SameLine(0, 2);
+                Label(T.MutedText, ((char)Dalamud.Game.Text.SeIconChar.CrossWorld).ToString());
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip($"From {e.SenderWorld}");
+            }
             MessageContextMenu(e);
         }
 
@@ -1720,7 +1958,7 @@ public sealed unsafe class ChatWindow : Window
         {
             foreach (var (piece, kind, x, line) in layout.Items)
             {
-                if (piece.Length == 0 || (char.IsWhiteSpace(piece[0]) && kind != KindAutoTranslate))
+                if (piece.Length == 0 || (char.IsWhiteSpace(piece[0]) && kind != KindAutoTranslate && kind < KindLinkBase))
                     continue;
                 var p = origin + new Vector2(x, line * lineH);
                 switch (kind)
@@ -1818,6 +2056,11 @@ public sealed unsafe class ChatWindow : Window
     /// <summary>One piece of a game link (item, player, map flag, Party Finder, plugin link…).</summary>
     private void DrawGameLinkPiece(ImDrawListPtr dl, Vector2 p, string piece, Vector4 color, GameLink link)
     {
+        if (link.Kind == GameLinkKind.Icon)
+        {
+            DrawGameIcon(dl, p, link.IconId);
+            return;
+        }
         if (link.Kind == GameLinkKind.Color)
         {
             Txt(dl, p, Config.GameTextColors ? link.Color with { W = color.W } : color, piece);
@@ -1871,7 +2114,8 @@ public sealed unsafe class ChatWindow : Window
                 break;
 
             case GameLinkKind.Quest:
-                ImGui.SetTooltip("Quest: " + GameLinks.QuestName(link.Id));
+                ImGui.SetTooltip("Quest: " + GameLinks.QuestName(link.Id) + "\nClick to open it in your Journal");
+                if (left) GameLinks.OpenQuest(link.Id);
                 break;
 
             case GameLinkKind.Status:
@@ -1887,6 +2131,52 @@ public sealed unsafe class ChatWindow : Window
                 ImGui.EndTooltip();
                 break;
         }
+    }
+
+    private readonly Dictionary<uint, byte[]> iconBytes = new();
+
+    /// <summary>Draws one of the game's little icons (role, gil, cross-world…) with Dalamud's text renderer.</summary>
+    private void DrawGameIcon(ImDrawListPtr dl, Vector2 p, uint iconId)
+    {
+        if (!Config.ShowGameIcons || iconId == 0) return;
+        if (!iconBytes.TryGetValue(iconId, out var bytes))
+        {
+            bytes = new Dalamud.Game.Text.SeStringHandling.SeString(
+                new Dalamud.Game.Text.SeStringHandling.Payloads.IconPayload((Dalamud.Game.Text.SeStringHandling.BitmapFontIcon)iconId)).Encode();
+            iconBytes[iconId] = bytes;
+        }
+        var cursor = ImGui.GetCursorScreenPos();
+        try
+        {
+            var size = ImGui.GetFontSize();
+            var dp = new Dalamud.Interface.ImGuiSeStringRenderer.SeStringDrawParams
+            {
+                TargetDrawList = dl,
+                ScreenOffset = p,
+                FontSize = size,
+                WrapWidth = 4096f,
+            };
+            Dalamud.Interface.Utility.ImGuiHelpers.SeStringWrapped(bytes, ref dp);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Debug(ex, "Icon draw failed");
+        }
+        ImGui.SetCursorScreenPos(cursor);
+    }
+
+    /// <summary>The name as the "Display names as" setting wants it.</summary>
+    private string FormatName(string name)
+    {
+        var parts = name.Split(' ', 2);
+        if (parts.Length < 2 || Config.NameFormat == NameFormat.Full) return name;
+        return Config.NameFormat switch
+        {
+            NameFormat.SurnameShort => $"{parts[0]} {parts[1][0]}.",
+            NameFormat.ForenameShort => $"{parts[0][0]}. {parts[1]}",
+            NameFormat.Initials => $"{parts[0][0]}. {parts[1][0]}.",
+            _ => name,
+        };
     }
 
     private void OpenLinkMenu(GameLink link)
@@ -2525,6 +2815,14 @@ public sealed unsafe class ChatWindow : Window
 
         var atButtonW = ImGui.GetFrameHeight() + 8f;
         var boxW = ImGui.GetContentRegionAvail().X - 16 - atButtonW - 6;
+
+        // ALL (and feeds) send to the game's channel: a picker for it, left of the box.
+        if (def?.Id == ChannelId.General && thread == null && pad == null)
+        {
+            var pickerW = DrawChannelPicker(ImGui.GetTextLineHeight() + framePadding.Y * 2);
+            ImGui.SameLine(0, 6);
+            boxW -= pickerW + 6;
+        }
         var lineH = ImGui.GetTextLineHeight();
         var lineCount = input.Count(c => c == '\n') + 1;
         var maxLines = Math.Max(1, Config.MaxInputLines);
@@ -2550,6 +2848,7 @@ public sealed unsafe class ChatWindow : Window
 
         UpdateSuggestions();
         HandleHistoryKeys();
+        HandleViewKeys();
         // Esc in an empty box while telling from ALL: back to the normal channel.
         if (IsTyping && allTellTarget != null && suggestions.Count == 0 && Logical(input).Length == 0 &&
             ImGui.IsKeyPressed(ImGuiKey.Escape))
@@ -2795,7 +3094,8 @@ public sealed unsafe class ChatWindow : Window
     /// <summary>Remember which chat is open, so a reload or update comes back to it.</summary>
     private void RememberView(ViewKey view)
     {
-        var key = view.Pad is { } id ? $"p:{id}"
+        var key = view.Feed is { } fid ? $"f:{fid}"
+            : view.Pad is { } id ? $"p:{id}"
             : view.Whisper is { } w ? $"w:{w}"
             : view.Channel is { } c ? $"c:{c}"
             : "";
@@ -3802,6 +4102,78 @@ public sealed unsafe class ChatWindow : Window
         if (words.Length != 2) return null;
         if (words[0].Contains('@')) return null;
         return Plugin.NormalizeTellTarget(rest);
+    }
+
+    /// <summary>The channel button left of ALL's box: shows where you're sending, click to change.</summary>
+    private float DrawChannelPicker(float height)
+    {
+        string label;
+        Vector4 col;
+        if (allTellTarget != null)
+        {
+            label = "@" + ShortName(allTellTarget).Split(' ')[0];
+            col = T.TellColor;
+        }
+        else if (GameActiveChannel() is { } ch)
+        {
+            label = Channels.Get(ch).Short;
+            col = T.ChannelColor(ch);
+        }
+        else
+        {
+            label = "TELL";
+            col = T.TellColor;
+        }
+
+        var w = MathF.Max(height, ImGui.CalcTextSize(label).X + 20f);
+        ImGui.PushStyleColor(ImGuiCol.Button, T.InputBackground);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, T.ButtonIdle with { W = 1f });
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, T.ActionButton);
+        ImGui.PushStyleColor(ImGuiCol.Text, col);
+        if (ImGui.Button(label + "##chpick", new Vector2(w, height)))
+            ImGui.OpenPopup("##chpickmenu");
+        ImGui.PopStyleColor(4);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Where ALL sends: click to change (same as typing /s, /p, /fc…)");
+
+        if (ImGui.BeginPopup("##chpickmenu"))
+        {
+            void Item(ChannelId id)
+            {
+                var d = Channels.Get(id);
+                ImGui.PushStyleColor(ImGuiCol.Text, T.ChannelColor(id));
+                if (ImGui.MenuItem(d.Name))
+                {
+                    allTellTarget = null;
+                    SwitchChannel(id, ViewKey.Of(ChannelId.General));
+                    refocusInput = true;
+                }
+                ImGui.PopStyleColor();
+            }
+            foreach (var id in new[] { ChannelId.Say, ChannelId.Yell, ChannelId.Shout, ChannelId.Party, ChannelId.Alliance,
+                                       ChannelId.FreeCompany, ChannelId.Novice, ChannelId.PvPTeam })
+                Item(id);
+            if (ImGui.BeginMenu("Linkshells"))
+            {
+                for (var i = 0; i < 8; i++) Item(ChannelId.Ls1 + i);
+                ImGui.EndMenu();
+            }
+            if (ImGui.BeginMenu("Cross-world Linkshells"))
+            {
+                for (var i = 0; i < 8; i++) Item(ChannelId.Cwls1 + i);
+                ImGui.EndMenu();
+            }
+            var threads = Store.WhisperOrder.ToList();
+            if (ImGui.BeginMenu("Tell…", threads.Count > 0))
+            {
+                foreach (var t in threads)
+                    if (ImGui.MenuItem(t.Key))
+                        TellFromAll(t.Key);
+                ImGui.EndMenu();
+            }
+            ImGui.EndPopup();
+        }
+        return w;
     }
 
     /// <summary>

@@ -14,6 +14,8 @@ public sealed class ChatEntry
     /// <summary>For outgoing tells: who it went to.</summary>
     public string Target { get; init; } = "";
     public string TargetWorld { get; init; } = "";
+    /// <summary>Game marks shown before the sender's name (party slot number etc.).</summary>
+    public string SenderPrefix { get; init; } = "";
     /// <summary>Battle lines: who did it, and who it happened to.</summary>
     public XivChatRelationKind SourceKind { get; init; }
     public XivChatRelationKind TargetKind { get; init; }
@@ -33,7 +35,7 @@ public sealed class ChatEntry
     public IReadOnlyList<GameLink> Items { get; init; } = [];
 }
 
-public enum GameLinkKind { Item, Player, Map, PartyFinder, Plugin, Quest, Status, Color }
+public enum GameLinkKind { Item, Player, Map, PartyFinder, Plugin, Quest, Status, Color, Icon }
 
 /// <summary>A clickable link inside a chat line, kept from the game's message.</summary>
 public sealed class GameLink
@@ -62,6 +64,9 @@ public sealed class GameLink
 
     /// <summary>For <see cref="GameLinkKind.Color"/>: the game's colour for these words (not a link).</summary>
     public System.Numerics.Vector4 Color { get; init; }
+
+    /// <summary>For <see cref="GameLinkKind.Icon"/>: which game icon (role, gil, cross-world…).</summary>
+    public uint IconId { get; init; }
 }
 
 public sealed class WhisperThread
@@ -91,9 +96,11 @@ public sealed class WhisperThread
 }
 
 /// <summary>What the user is looking at: a channel, or a whisper thread.</summary>
-public readonly record struct ViewKey(ChannelId? Channel, string? Whisper, int? Pad = null)
+public readonly record struct ViewKey(ChannelId? Channel, string? Whisper, int? Pad = null, int? Feed = null)
 {
     public static ViewKey Of(ChannelId c) => new(c, null);
+    /// <summary>A feed: like ALL (sends to your game channel) but with its own filters.</summary>
+    public static ViewKey OfFeed(int id) => new(ChannelId.General, null, null, id);
     public static ViewKey OfWhisper(string key) => new(null, key);
     public static ViewKey OfPad(int id) => new(null, null, id);
     public bool IsWhisper => Whisper != null;
@@ -155,6 +162,9 @@ public sealed class ChatStore
     /// True for lines read from the game's existing log on load: they fill channels and whisper
     /// tabs but don't count as unread or trigger whisper alerts.
     /// </param>
+    /// <summary>Every line (any type), for feeds.</summary>
+    public List<ChatEntry> Everything { get; } = new();
+
     /// <summary>When the last (non-battle) line arrived, for fading the window when idle.</summary>
     public long LastAddTick { get; private set; }
 
@@ -202,6 +212,9 @@ public sealed class ChatStore
             LastSeen[(int)entry.Type] = entry;
             if (channel != ChannelId.Battle && !fromHistory)
                 LastAddTick = Environment.TickCount64;
+
+            // Feeds pick from everything.
+            Append(Everything, entry, max * 4);
 
             // Pads look through everything players said (including your own lines).
             if (!string.IsNullOrEmpty(entry.Sender))
@@ -319,6 +332,7 @@ public sealed class ChatStore
                 mentions[id] = 0;
             }
             PlayerLines.Clear();
+            Everything.Clear();
             foreach (var t in WhisperOrder)
             {
                 t.Messages.Clear();

@@ -138,6 +138,25 @@ public static unsafe class GameLinks
         }
     }
 
+    public static void OpenQuest(uint questId)
+    {
+        try { AgentQuestJournal.Instance()->OpenForQuest(questId & 0xFFFF, 1, 0, false); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Opening the quest journal failed"); }
+    }
+
+    /// <summary>The game's chat log window: where the HUD Layout puts it, and its scale.</summary>
+    public static (System.Numerics.Vector2 Pos, System.Numerics.Vector2 Size, float Scale)? ChatLogRect()
+    {
+        var addon = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("ChatLog").Address;
+        if (addon == null || addon->RootNode == null)
+            return null;
+        var w = addon->GetScaledWidth(true);
+        var h = addon->GetScaledHeight(true);
+        if (w < 50 || h < 50)
+            return null;
+        return (new System.Numerics.Vector2(addon->X, addon->Y), new System.Numerics.Vector2(w, h), addon->Scale);
+    }
+
     // ------------------------------------------------------------------ players
 
     /// <summary>The player if they're near you (needed to target, examine or see their plate).</summary>

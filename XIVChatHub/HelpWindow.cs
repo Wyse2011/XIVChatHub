@@ -34,6 +34,10 @@ public sealed class HelpWindow : Window
             ("Commands & auto-translate", Commands),
             ("The ALL feed & muting", AllFeed),
             ("GPose", Gpose),
+            ("Links & items", LinksAndItems),
+            ("Battle log & feeds", BattleAndFeeds),
+            ("Keys & controller", KeysAndController),
+            ("Notebook", Notebook),
         ];
     }
 
@@ -117,6 +121,62 @@ public sealed class HelpWindow : Window
     private void OpenSettings(SettingsWindow.Tab tab) => plugin.SettingsWindow.OpenTab(tab);
 
     // ------------------------------------------------------------------ topics
+
+    private void LinksAndItems()
+    {
+        P("Links in chat work like the game's: items, names, map flags, Party Finder listings, quests and plugin links.");
+        Head("Using links");
+        Bullets(
+            "Hover an item: the game's own item tooltip (with other plugins' extra rows). Hold Shift for XIVChatHub's \"where I keep it\" list.",
+            "Click an item: Link in chat, Search for item, Try On, its recipe, recipes that use it, Universalis / Garland Tools / Teamcraft.",
+            "Click a name: Send Tell, Tell from ALL, Target / Examine / Adventurer Plate (when they're nearby), Lodestone.",
+            "Click a map flag to open the map there; a Party Finder link opens the listing; a quest opens your Journal; plugin links run.",
+            "Web links open in your browser (Shift+click copies).");
+        Head("Linking items into your messages");
+        Bullets(
+            "Right-click an item in your inventory → Link (like normal), or click an item in chat → Link in chat.",
+            "It shows as «Item Name» in your box and goes out as a real item link.",
+            "Change the words inside « » and it's sent as plain text instead.");
+    }
+
+    private void BattleAndFeeds()
+    {
+        Head("Battle log");
+        Bullets(
+            "The Battle button on the rail is the game's battle log (appears once there's a fight).",
+            "Pick Who (You, Party, Pets, Alliance, Others, Enemies, NPCs) and What (Damage, Healing, Buffs…) at the top.",
+            "A line shows if someone you ticked did it, or had it done to them.");
+        Head("Feeds");
+        Bullets(
+            "Right-click ALL → New feed: your own ALL with its own filters (like the game's extra log tabs).",
+            "Right-click a feed to choose what it shows, rename it, recolour it or delete it.",
+            "Typing in a feed sends to your game channel, just like ALL.");
+    }
+
+    private void KeysAndController()
+    {
+        Head("Keys");
+        Bullets(
+            "Enter: start typing. Enter again sends and leaves the box (Enter on an empty box just leaves).",
+            "Up / Down in an empty box: your last 10 sent lines.",
+            "Page Up / Page Down: scroll the chat. Ctrl+Home / Ctrl+End: top / newest.",
+            "Ctrl+Tab / Ctrl+Shift+Tab (while typing): next / previous chat on the rail.",
+            "Alt+Up / Alt+Down (typing in ALL): change the game channel ALL sends to. The button left of the box does the same.",
+            "Tab: auto-translate. /s, /p, /fc… on their own: switch channel. /cl: clear the chat.");
+        Head("Controller");
+        Bullets(
+            "Put these on a hotbar as macros: /xivchathub next, /xivchathub prev (switch chats), /xivchathub type (start typing).",
+            "With Dalamud's gamepad navigation on (Dalamud Settings), you can move between buttons with the d-pad.");
+    }
+
+    private void Notebook()
+    {
+        P("The Notebook (button under Command Guide) keeps your own notes: triggers, partner notes, commands you reuse.");
+        Bullets(
+            "File notes under a heading, like a partner's name. Pin the ones you use most.",
+            "Click Edit to write; one thing per line; \"# Heading\" makes a heading.",
+            "Click any line to put it in your message box; lines starting with / get a play button that sends them.");
+    }
 
     private void GettingStarted()
     {
