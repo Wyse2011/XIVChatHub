@@ -2831,6 +2831,13 @@ public sealed unsafe class ChatWindow : Window
                 previewParts = parts;
             }
         }
+        if (barText == null && plugin.PendingSends > 0)
+        {
+            var n = plugin.PendingSends;
+            barText = n == 1 ? "Sending… (spacing messages out so the game doesn't drop them)"
+                             : $"Sending… {n} messages waiting (spaced out so the game doesn't drop them)";
+            barColor = T.MutedText;
+        }
         var showStopTell = false;
         if (barText == null && def?.Id == ChannelId.General && thread == null && pad == null && allTellTarget != null)
         {
@@ -3003,7 +3010,7 @@ public sealed unsafe class ChatWindow : Window
         logical = Logical(input);
 
         // Enter while a suggestion is highlighted fills it in (unless the command is already complete).
-        if (suggestions.Count > 0 && !plugin.Commands.IsExact(logical))
+        if (suggestions.Count > 0 && !plugin.Commands.IsExact(logical) && ItemSearchQuery(logical) == null)
         {
             AcceptSuggestion(suggestions[suggestionIndex]);
             return;
@@ -3031,6 +3038,16 @@ public sealed unsafe class ChatWindow : Window
             foreach (var padCfg in Config.Pads)
                 plugin.Pads.MarkRead(padCfg.Id);
             plugin.Send("/clearlog");
+            ClearPost();
+            input = "";
+            return;
+        }
+
+        // /isearch: XIVChatHub's own item search (with where things are).
+        if (Config.OwnItemSearch && ItemSearchQuery(text) is { } searchFor)
+        {
+            RecordHistory(text);
+            RunItemSearch(searchFor);
             ClearPost();
             input = "";
             return;
@@ -3826,6 +3843,18 @@ public sealed unsafe class ChatWindow : Window
     private void UpdateSuggestions()
     {
         var q = Logical(input);
+
+        // "/isearch dye" → item names (yours first), so you don't have to guess the spelling.
+        if (Config.OwnItemSearch && ItemSearchQuery(q) is { } iq && q != dismissedQuery)
+        {
+            if (q == suggestionQuery) return;
+            suggestionQuery = q;
+            suggestions = ItemSuggestions(q[..q.IndexOf(' ')], iq);
+            suggestionIndex = 0;
+            suggestionScroll = 0;
+            return;
+        }
+
         var wanted = Config.CommandAutocomplete && q.StartsWith('/') && !q.Contains(' ') && q != dismissedQuery;
         if (!wanted)
         {
@@ -3841,6 +3870,77 @@ public sealed unsafe class ChatWindow : Window
         suggestions = plugin.Commands.Find(q);
         suggestionIndex = 0;
         suggestionScroll = 0;
+    }
+
+    /// <summary>The words after /isearch (or /itemsearch), or null.</summary>
+    private static string? ItemSearchQuery(string text)
+    {
+        var space = text.IndexOf(' ');
+        if (space < 0) return null;
+        var cmd = text[..space].ToLowerInvariant();
+        return cmd is "/isearch" or "/itemsearch" ? text[(space + 1)..] : null;
+    }
+
+    private List<CommandSuggestion> ItemSuggestions(string cmd, string query)
+    {
+        if (query.Trim().Length < 2 || ItemLocations.IsItemName(query))
+            return [];
+        var found = ItemLocations.Search(query, 40)
+            .Select(i => (i.Id, i.Name, Where: ItemLocations.Summary(ItemLocations.Find(i.Id, Config))))
+            .OrderBy(i => i.Where.Length == 0 ? 1 : 0) // things you own first
+            .Take(25)
+            .Select(i => new CommandSuggestion($"{cmd} {i.Name}", [], i.Where.Length > 0 ? i.Where : "You don't have any",
+                                               "Item", Kind: CommandKind.Game))
+            .ToList();
+        return found;
+    }
+
+    /// <summary>
+    /// /isearch, done by XIVChatHub: every matching item you own, as item links (hover for the
+    /// game's tooltip), with where each one is.
+    /// </summary>
+    private void RunItemSearch(string query)
+    {
+        query = query.Trim().Trim('"');
+        if (query.Length < 2)
+        {
+            ShowInputError("Type at least two letters of the item's name.");
+            return;
+        }
+        var matches = ItemLocations.Search(query, 2000)
+            .Select(i => (i.Id, i.Name, Where: ItemLocations.Find(i.Id, Config)))
+            .Where(i => i.Where.Count > 0)
+            .ToList();
+
+        Plugin.ChatGui.Print(new Dalamud.Game.Text.XivChatEntry
+        {
+            Type = Dalamud.Game.Text.XivChatType.SystemMessage,
+            Message = $"{matches.Count} {(matches.Count == 1 ? "match" : "matches")} found containing \u201c{query}\u201d.",
+        });
+        foreach (var m in matches.Take(60))
+        {
+            var sb = new Dalamud.Game.Text.SeStringHandling.SeStringBuilder();
+            sb.AddText("  ");
+            sb.Append(Dalamud.Game.Text.SeStringHandling.SeString.CreateItemLink(m.Id, Dalamud.Utility.ItemKind.Normal));
+            sb.AddText("  \u2014 " + ItemLocations.Summary(m.Where));
+            Plugin.ChatGui.Print(new Dalamud.Game.Text.XivChatEntry
+            {
+                Type = Dalamud.Game.Text.XivChatType.SystemMessage,
+                Message = sb.Build(),
+            });
+        }
+        if (matches.Count > 60)
+            Plugin.ChatGui.Print(new Dalamud.Game.Text.XivChatEntry
+            {
+                Type = Dalamud.Game.Text.XivChatType.SystemMessage,
+                Message = $"…and {matches.Count - 60} more. Try more of the name.",
+            });
+        if (!ItemLocations.RetainersKnown)
+            Plugin.ChatGui.Print(new Dalamud.Game.Text.XivChatEntry
+            {
+                Type = Dalamud.Game.Text.XivChatType.SystemMessage,
+                Message = "(Retainer names show after you use a summoning bell once.)",
+            });
     }
 
     private void MoveSuggestion(int delta)

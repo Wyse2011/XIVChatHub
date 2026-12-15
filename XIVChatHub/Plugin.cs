@@ -786,10 +786,44 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // ---------------------------------------------------------------- sending
 
     /// <summary>Queues text to be sent through the game's chat box on the next framework tick.</summary>
+    /// <summary>
+    /// Sends a message. Messages go out one at a time with a short gap, because the game silently
+    /// drops chat that's sent too quickly (e.g. part 2 of a long post right after part 1).
+    /// </summary>
     public void Send(string text)
     {
-        RememberSent(text);
-        Framework.RunOnFrameworkThread(() => ChatSender.Send(text));
+        lock (sendQueue)
+            sendQueue.Enqueue(text);
+    }
+
+    private readonly Queue<string> sendQueue = new();
+    private long lastSendTick;
+
+    /// <summary>Messages still waiting to go out (shown under the message box).</summary>
+    public int PendingSends
+    {
+        get { lock (sendQueue) return sendQueue.Count; }
+    }
+
+    /// <summary>Framework thread, every frame: send the next queued message once the gap has passed.</summary>
+    private void PumpSendQueue()
+    {
+        string next;
+        lock (sendQueue)
+        {
+            if (sendQueue.Count == 0)
+                return;
+            var gap = Math.Clamp(Config.SendGapMs, 0, 5000);
+            if (Environment.TickCount64 - lastSendTick < gap)
+                return;
+            next = sendQueue.Dequeue();
+        }
+        lastSendTick = Environment.TickCount64;
+        // Commands that don't produce chat (e.g. /em is fine, /isearch too) still count; keeping
+        // every send spaced out is simplest and matches what the game tolerates.
+        RememberSent(next);
+        try { ChatSender.Send(next); }
+        catch (Exception ex) { Log.Warning(ex, "Sending failed"); }
     }
 
     // Recently sent message bodies, so their echo from the game is recognised as yours.
@@ -881,6 +915,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework framework)
     {
+        PumpSendQueue();
         UpdateChatReady();
         if (ChatReady && !chatRestored)
             RestoreChat(); // loaded at the title screen: fill in once you're in

@@ -101,12 +101,26 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Suggest commands as I type \"/\"", c.CommandAutocomplete, v => c.CommandAutocomplete = v);
         changed |= Checkbox("Make web links clickable (opens your browser)", c.ClickableLinks, v => c.ClickableLinks = v);
         changed |= Checkbox("Leave the message box after sending (like the game)", c.LeaveBoxAfterSending, v => c.LeaveBoxAfterSending = v);
+        {
+            var gap = c.SendGapMs / 1000f;
+            ImGui.SetNextItemWidth(260);
+            if (ImGui.SliderFloat("Gap between messages##sendgap", ref gap, 0.5f, 3f, "%.1f seconds"))
+            {
+                c.SendGapMs = (int)(gap * 1000);
+                changed = true;
+            }
+            Help("The game quietly drops chat sent too quickly. XIVChatHub waits this long between messages, " +
+                 "so the parts of a long post all arrive. Raise it if a part still goes missing.");
+        }
         changed |= Checkbox("Battle lines in ALL follow the Battle log's \"Who\" filter", c.BattleFilterInAll, v => c.BattleFilterInAll = v);
         Help("The Battle button on the rail is the game's battle log: pick whose damage, healing and buffs you see. " +
              "Battle lines only show in ALL if you turn them on in the ALL feed settings.");
         Help("Enter opens the box, Enter sends and closes it, so your keys go back to the game. " +
              "Enter on an empty box always closes it. Long posts keep the box open until every part is sent.");
         changed |= Checkbox("Hovering an item shows the game's own item tooltip", c.GameItemTooltip, v => c.GameItemTooltip = v);
+        changed |= Checkbox("/isearch: suggest item names and show where each item is", c.OwnItemSearch, v => c.OwnItemSearch = v);
+        Help("Type /isearch and part of a name: matching items pop up (the ones you own first). " +
+             "Enter lists everything you own that matches, with where it is. Untick to use the game's own /isearch.");
         changed |= Checkbox("Item names use the game's rarity colours (green, blue, purple…)", c.ItemRarityColors, v => c.ItemRarityColors = v);
         changed |= Checkbox("Keep the game's coloured words inside messages", c.GameTextColors, v => c.GameTextColors = v);
         changed |= Checkbox("Show the game's icons inside messages (role icons, gil…)", c.ShowGameIcons, v => c.ShowGameIcons = v);

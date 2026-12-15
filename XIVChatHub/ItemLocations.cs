@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using Lumina.Excel.Sheets;
@@ -16,6 +17,48 @@ public static unsafe class ItemLocations
     public static bool RetainersKnown { get; private set; }
 
     private static readonly Dictionary<uint, string> NameCache = new();
+
+    private static List<(uint Id, string Name)>? allItems;
+
+    /// <summary>Every item with a name (built once).</summary>
+    private static List<(uint Id, string Name)> AllItems()
+    {
+        if (allItems != null) return allItems;
+        var list = new List<(uint, string)>();
+        foreach (var row in Plugin.DataManager.GetExcelSheet<Item>())
+        {
+            var n = row.Name.ExtractText();
+            if (!string.IsNullOrWhiteSpace(n))
+                list.Add((row.RowId, n));
+        }
+        list.Sort((a, b) => string.Compare(a.Item2, b.Item2, StringComparison.OrdinalIgnoreCase));
+        allItems = list;
+        return list;
+    }
+
+    /// <summary>Items whose name contains the words (names that start with them first).</summary>
+    public static List<(uint Id, string Name)> Search(string query, int max)
+    {
+        query = query.Trim();
+        if (query.Length < 2) return [];
+        var starts = new List<(uint, string)>();
+        var contains = new List<(uint, string)>();
+        foreach (var it in AllItems())
+        {
+            var i = it.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+            if (i == 0) starts.Add(it);
+            else if (i > 0) contains.Add(it);
+        }
+        starts.AddRange(contains);
+        return starts.Count > max ? starts.GetRange(0, max) : starts;
+    }
+
+    public static bool IsItemName(string name) =>
+        AllItems().Exists(i => string.Equals(i.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>"Inventory ×2 · Retainer: Mimi ×1", or "" if you don't have it.</summary>
+    public static string Summary(List<(string Place, int Count)> where) =>
+        string.Join(" · ", where.Select(w => w.Count > 0 ? $"{w.Place} ×{w.Count}" : w.Place));
 
     public static string Name(uint itemId)
     {

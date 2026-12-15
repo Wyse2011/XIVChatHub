@@ -96,6 +96,12 @@ public class Configuration : IPluginConfiguration
     /// <summary>The rail's bottom section (Guide, Notebook, buttons) is tucked away behind an arrow.</summary>
     public bool FooterCollapsed { get; set; }
 
+    /// <summary>Minimum time between messages XIVChatHub sends (the game drops chat sent faster).</summary>
+    public int SendGapMs { get; set; } = 1200;
+
+    /// <summary>/isearch is done by XIVChatHub (item name suggestions, results with where each item is).</summary>
+    public bool OwnItemSearch { get; set; } = true;
+
     /// <summary>Save your chat to disk so updates, reloads and restarts don't wipe it.</summary>
     public bool KeepChatBetweenSessions { get; set; } = true;
 
