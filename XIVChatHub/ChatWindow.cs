@@ -267,6 +267,7 @@ public sealed unsafe class ChatWindow : Window
         }
 
         UpdateFade();
+        rpColorsOn = Config.RoleplayColors;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, T.MainBackground);
         var altSeeThrough = ImGui.GetIO().KeyAlt && GameLinks.ItemTooltipShowing;
@@ -434,6 +435,8 @@ public sealed unsafe class ChatWindow : Window
             if (Store.Selected != lastView)
             {
                 SaveDraft(lastView);
+                lastViewedAt[lastView] = DateTime.Now;
+                newSince = lastViewedAt.TryGetValue(Store.Selected, out var seen) ? seen : null;
                 lastView = Store.Selected;
                 LoadDraft(lastView);
                 RememberView(lastView);
@@ -508,6 +511,8 @@ public sealed unsafe class ChatWindow : Window
                     ImGui.OpenPopup($"ctx_ch{def.Id}");
                 if (ImGui.BeginPopup($"ctx_ch{def.Id}"))
                 {
+                    if (ImGui.MenuItem("Pop out into its own window"))
+                        plugin.OpenPopout(view);
                     if (def.Id == ChannelId.General && ImGui.MenuItem("New feed (your own filtered ALL)"))
                         CreateFeed();
                     if (ImGui.MenuItem("Mark as read"))
@@ -570,6 +575,8 @@ public sealed unsafe class ChatWindow : Window
                     ImGui.OpenPopup($"ctx_dm{t.Key}");
                 if (ImGui.BeginPopup($"ctx_dm{t.Key}"))
                 {
+                    if (ImGui.MenuItem("Pop out into its own window"))
+                        plugin.OpenPopout(ViewKey.OfWhisper(t.Key));
                     var pinned = IsWhisperPinned(t.Key);
                     if (ImGui.MenuItem(pinned ? "Unpin" : "Pin (keep after restart)"))
                         TogglePin(t.Key);
@@ -630,7 +637,7 @@ public sealed unsafe class ChatWindow : Window
 
     private const float FooterIcon = 28f;
     private const float FooterGap = 6f;
-    private const int FooterButtons = 5;
+    private const int FooterButtons = 6;
 
     private int FooterColumns => Math.Max(1, (int)((RailWidth - 12f + FooterGap) / (FooterIcon + FooterGap)));
 
@@ -752,7 +759,35 @@ public sealed unsafe class ChatWindow : Window
                 highlight: plugin.HelpWindow.IsOpen).Clicked)
             plugin.HelpWindow.Toggle();
 
-        if (FooterButton("close", Slot(4), FontAwesomeIcon.Times, "Close XIVChatHub (reopen with /xivchathub)").Clicked)
+        if (FooterButton("dnd", Slot(4), FontAwesomeIcon.Moon,
+                Config.DoNotDisturb ? "Do Not Disturb is on: no sounds, pop-ups or flashing. Click to turn it off."
+                                    : "Do Not Disturb: no sounds, pop-ups or flashing (right-click for options)",
+                highlight: Config.DoNotDisturb).Clicked)
+        {
+            Config.DoNotDisturb = !Config.DoNotDisturb;
+            Config.Save();
+        }
+        if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
+            ImGui.OpenPopup("##dndopts");
+        if (ImGui.BeginPopup("##dndopts"))
+        {
+            var dnd = Config.DoNotDisturb;
+            if (ImGui.Checkbox("Do Not Disturb", ref dnd)) { Config.DoNotDisturb = dnd; Config.Save(); }
+            var lt = Config.DndLetTellsThrough;
+            if (ImGui.Checkbox("Still let tells through", ref lt)) { Config.DndLetTellsThrough = lt; Config.Save(); }
+            var la = Config.DndLetAlertsThrough;
+            if (ImGui.Checkbox("Still let alert words through", ref la)) { Config.DndLetAlertsThrough = la; Config.Save(); }
+            var ar = Config.AwayReplyEnabled;
+            if (ImGui.Checkbox("Answer tells automatically:", ref ar)) { Config.AwayReplyEnabled = ar; Config.Save(); }
+            var msg = Config.AwayReply;
+            ImGui.SetNextItemWidth(300);
+            if (ImGui.InputText("##awayreply", ref msg, 400)) Config.AwayReply = msg;
+            if (ImGui.IsItemDeactivatedAfterEdit()) Config.Save();
+            ImGui.TextColored(T.MutedText, "Once per person every 15 minutes, only while Do Not Disturb is on.");
+            ImGui.EndPopup();
+        }
+
+        if (FooterButton("close", Slot(5), FontAwesomeIcon.Times, "Close XIVChatHub (reopen with /xivchathub)").Clicked)
             IsOpen = false;
 
         ImGui.SetCursorScreenPos(footerStart + new Vector2(0, height));
@@ -1072,6 +1107,8 @@ public sealed unsafe class ChatWindow : Window
                 ImGui.OpenPopup($"ctx_feed{f.Id}");
             if (ImGui.BeginPopup($"ctx_feed{f.Id}"))
             {
+                if (ImGui.MenuItem("Pop out into its own window"))
+                    plugin.OpenPopout(view);
                 if (ImGui.MenuItem("Choose what it shows…"))
                 {
                     editingFeed = f.Id;
@@ -1223,7 +1260,7 @@ public sealed unsafe class ChatWindow : Window
 
         // Shake: big wobble when the tell lands, then a nudge every few seconds until you look.
         var wobble = 0f;
-        if (alert && shake && Config.ShakeOnWhisper)
+        if (alert && shake && Config.ShakeOnWhisper && !Config.DoNotDisturb)
         {
             var elapsed = Environment.TickCount64 - alertTick;
             if (elapsed >= ShakeDurationMs)
@@ -1546,6 +1583,13 @@ public sealed unsafe class ChatWindow : Window
         var go = ImGui.InputTextWithHint("##newdmtarget", "First Last@World", ref newWhisperTarget, 64,
             ImGuiInputTextFlags.EnterReturnsTrue);
         ImGui.TextDisabled("World is optional for people on your home world.");
+        if (newWhisperTarget.Trim().Length >= 1)
+            foreach (var (key, where) in PeopleMatching(newWhisperTarget, 8))
+                if (ImGui.Selectable($"{key}  ({where})##pick{key}"))
+                {
+                    OpenWhisper(key);
+                    ImGui.CloseCurrentPopup();
+                }
         go |= ImGui.Button("Open");
 
         if (go && newWhisperTarget.Trim().Contains(' '))
@@ -1589,6 +1633,7 @@ public sealed unsafe class ChatWindow : Window
             DrawBattleToolbar();
 
         var inputHeight = InputAreaHeight();
+        DrawSearchRow();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(16, 8));
         if (ImGui.BeginChild("##messages", new Vector2(0, -inputHeight), false, ImGuiWindowFlags.AlwaysUseWindowPadding))
         {
@@ -1597,6 +1642,7 @@ public sealed unsafe class ChatWindow : Window
                 : thread != null ? thread.Messages
                 : CurrentFeed(view) is { } feed ? Store.Everything.Where(feed.Shows).ToList()
                 : Store.Messages(view.Channel!.Value);
+            messages = ApplySearch(messages);
             if (currentPad != null && messages.Count == 0)
                 ImGui.TextColored(T.MutedText, currentPad.People.Count == 0 && !currentPad.FollowTarget
                     ? "Add people to this pad and everything they say shows up here, in every channel."
@@ -1723,8 +1769,13 @@ public sealed unsafe class ChatWindow : Window
         ImGui.SetCursorScreenPos(p + new Vector2(0, headerHeight + 1));
     }
 
+    /// <summary>What's on screen in the current chat (for saving it as a log).</summary>
+    private List<ChatEntry> shownMessages = new();
+
     private void DrawMessages(IReadOnlyList<ChatEntry> messages, bool isAll, bool showTags = false)
     {
+        shownMessages = new List<ChatEntry>(messages.Count);
+        newLineY = -1f;
         var battleView = Store.Selected.Channel == ChannelId.Battle && Store.Selected.Whisper == null && Store.Selected.Pad == null;
         var alertVersion = plugin.Alerts.Refresh();
         if (messages.Count == 0)
@@ -1744,8 +1795,17 @@ public sealed unsafe class ChatWindow : Window
             // Battle lines: only the people you picked (in the Battle log, and in ALL if set).
             if ((battleView || (isAll && Config.BattleFilterInAll)) && !Battle.Shows(e, Config))
                 continue;
+            shownMessages.Add(e);
 
-            var startsGroup = !Config.GroupMessages || prev == null || prev.Sender != e.Sender || prev.Type != e.Type ||
+            // Where you left off.
+            var newLineHere = false;
+            if (Config.ShowNewMessagesLine && newSince is { } ns && newLineY < 0 && e.Time > ns && !e.FromSelf)
+            {
+                newLineHere = true;
+                DrawNewMessagesLine();
+            }
+
+            var startsGroup = newLineHere || !Config.GroupMessages || prev == null || prev.Sender != e.Sender || prev.Type != e.Type ||
                               prev.Target != e.Target || (e.Time - prev.Time).TotalMinutes > 5 ||
                               string.IsNullOrEmpty(e.Sender);
             prev = e;
@@ -1772,11 +1832,17 @@ public sealed unsafe class ChatWindow : Window
                 var textColor = MessageTextColor(e, pc, out var personal, out var keepColor);
                 WithOutline(personal ? pc : null, () => DrawMessageText(e, textColor, exact: personal || keepColor));
                 MessageContextMenu(e);
+                if (e.Repeats > 0)
+                {
+                    Label(T.MutedText, $"\u00D7{e.Repeats + 1} (said again, last at {FormatTime(e.LastRepeat)})");
+                }
             }
             ImGui.PopID();
         }
 
+        DrawMessagesToolbar();
         DrawMessageContextPopup();
+        DrawNoteEditor();
         DrawLinkMenu();
         EndLinkFrame();
     }
@@ -1877,6 +1943,8 @@ public sealed unsafe class ChatWindow : Window
             }
             if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(e.SenderWorld))
                 ImGui.SetTooltip($"{e.Sender} · {e.SenderWorld}\n" +
+                                 (Config.PersonNotes.TryGetValue(PersonKey(e.Sender, e.SenderWorld), out var note) && note.Trim().Length > 0
+                                     ? $"Your note: {note.Trim()}\n" : "") +
                                  (inAll ? "Click to send them tells from here (ALL)" : "Click to whisper") + " · right-click for options");
             if (Config.ShowCrossWorldMarkOnNames && !string.IsNullOrEmpty(e.SenderWorld) &&
                 !string.Equals(e.SenderWorld, plugin.HomeWorldName, StringComparison.OrdinalIgnoreCase))
@@ -1912,7 +1980,9 @@ public sealed unsafe class ChatWindow : Window
         // Our own renderer handles outlines, alert word highlights and auto-translate colouring.
         var hasLink = Config.ClickableLinks &&
                       (e.Text.Contains("http", StringComparison.OrdinalIgnoreCase) || e.Text.Contains("www.", StringComparison.OrdinalIgnoreCase));
-        var custom = ActiveOutline != null || words || hasAt || hasLink || e.Items.Count > 0;
+        var hasRp = rpColorsOn && Channels.ForType(e.Type) is not (ChannelId.System or ChannelId.Battle) &&
+                    (e.Text.IndexOf('"') >= 0 || e.Text.IndexOf('*') >= 0 || e.Text.IndexOf('\u201C') >= 0 || e.Text.Contains("(("));
+        var custom = ActiveOutline != null || words || hasAt || hasLink || hasRp || e.Items.Count > 0;
 
         if (rule == null && !custom)
         {
@@ -1952,7 +2022,48 @@ public sealed unsafe class ChatWindow : Window
     }
 
     // Piece kinds for the word renderer.
-    private const byte KindNormal = 0, KindAlert = 1, KindAutoTranslate = 2, KindLink = 3, KindLinkBase = 16;
+    private const byte KindNormal = 0, KindAlert = 1, KindAutoTranslate = 2, KindLink = 3, KindQuote = 4, KindAction = 5,
+                       KindOoc = 6, KindLinkBase = 16;
+
+    /// <summary>Roleplay colours on? (Set each frame; part of the layout cache key.)</summary>
+    private static bool rpColorsOn;
+
+    /// <summary>"speech", *actions* and ((out of character)) in their own colours.</summary>
+    private static void MarkRoleplay(string text, byte[] kinds)
+    {
+        void Mark(int from, int to, byte kind)
+        {
+            for (var k = from; k <= to && k < kinds.Length; k++)
+                if (kinds[k] == KindNormal) kinds[k] = kind;
+        }
+        // ((OOC))
+        for (var i = text.IndexOf("((", StringComparison.Ordinal); i >= 0; i = text.IndexOf("((", i + 2, StringComparison.Ordinal))
+        {
+            var end = text.IndexOf("))", i + 2, StringComparison.Ordinal);
+            if (end < 0) break;
+            Mark(i, end + 1, KindOoc);
+            i = end;
+        }
+        // *actions*
+        for (var i = text.IndexOf('*'); i >= 0; i = text.IndexOf('*', i + 1))
+        {
+            var end = text.IndexOf('*', i + 1);
+            if (end < 0 || end == i + 1) break;
+            Mark(i, end, KindAction);
+            i = end;
+        }
+        // "speech" and “speech”
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c is not ('"' or '\u201C')) continue;
+            var close = c == '"' ? '"' : '\u201D';
+            var end = text.IndexOf(close, i + 1);
+            if (end < 0) break;
+            Mark(i, end, KindQuote);
+            i = end;
+        }
+    }
 
     /// <summary>Web addresses: http(s)://… or www.…</summary>
     private static readonly System.Text.RegularExpressions.Regex LinkRegex = new(
@@ -1999,6 +2110,9 @@ public sealed unsafe class ChatWindow : Window
             foreach (var (start, length, _) in Links(text))
                 for (var k = start; k < start + length; k++)
                     kinds[k] = KindLink;
+        if (rpColorsOn)
+            MarkRoleplay(text, kinds);
+
         // Game links (items, players, map flags…) win over everything; each gets its own kind so
         // the drawing knows which link a piece belongs to.
         if (items != null)
@@ -2135,6 +2249,15 @@ public sealed unsafe class ChatWindow : Window
                         if (!char.IsWhiteSpace(piece[0]))
                             Txt(dl, p, T.AutoTranslateColor, piece);
                         break;
+                    case KindQuote:
+                        Txt(dl, p, T.RpQuoteColor, piece);
+                        break;
+                    case KindAction:
+                        Txt(dl, p, T.RpActionColor, piece);
+                        break;
+                    case KindOoc:
+                        Txt(dl, p, T.RpOocColor, piece);
+                        break;
                     case KindLink:
                         DrawLinkPiece(dl, p, text, piece, color);
                         break;
@@ -2199,6 +2322,298 @@ public sealed unsafe class ChatWindow : Window
                 catch (Exception ex) { Plugin.Log.Warning(ex, "Couldn't open link"); }
             }
         }
+    }
+
+    // ------------------------------------------------------------------ for pop-out windows
+
+    public static string KeyOf(ViewKey view) => ViewString(view);
+
+    public static ViewKey? ParseView(string s)
+    {
+        if (s.Length < 3 || s[1] != ':') return null;
+        var v = s[2..];
+        return s[0] switch
+        {
+            'c' when Enum.TryParse<ChannelId>(v, out var ch) => ViewKey.Of(ch),
+            'w' => ViewKey.OfWhisper(v),
+            'p' when int.TryParse(v, out var p) => ViewKey.OfPad(p),
+            'f' when int.TryParse(v, out var f) => ViewKey.OfFeed(f),
+            _ => null,
+        };
+    }
+
+    /// <summary>The lines a chat shows (as in the main window, without searching).</summary>
+    public List<ChatEntry> MessagesFor(ViewKey view)
+    {
+        lock (Store.Lock)
+        {
+            if (view.Pad is { } pid && plugin.Pads.Get(pid) is { } pad)
+                return Store.PlayerLines.Where(e => plugin.Pads.Shows(pad, e)).ToList();
+            if (view.Whisper is { } w)
+                return Store.Thread(w)?.Messages.ToList() ?? [];
+            if (CurrentFeed(view) is { } feed)
+                return Store.Everything.Where(feed.Shows).Where(e => Battle.Shows(e, Config)).ToList();
+            if (view.Channel is { } ch)
+            {
+                var list = Store.Messages(ch).AsEnumerable();
+                if (ch == ChannelId.General)
+                    list = list.Where(e => Config.ShowInAll((int)e.Type, e.Text) && (!Config.BattleFilterInAll || Battle.Shows(e, Config)));
+                else if (ch == ChannelId.Battle)
+                    list = list.Where(e => Battle.Shows(e, Config));
+                return list.ToList();
+            }
+            return [];
+        }
+    }
+
+    public string TitleFor(ViewKey view) =>
+        view.Pad is { } pid ? plugin.Pads.Get(pid)?.Name ?? "Pad"
+        : view.Whisper is { } w ? "@" + ShortName(w)
+        : CurrentFeed(view) is { } f ? f.Name
+        : view.Channel is { } ch ? (ch == ChannelId.General ? "ALL" : Channels.Get(ch).Name)
+        : "Chat";
+
+    public Vector4 NameColorFor(ChatEntry e) => PersonColor(e)?.Color ?? T.ColorFor(e.Type);
+    public Vector4 TextColorFor(ChatEntry e) => Channels.IsTell(e.Type) ? T.TellColor : T.ColorFor(e.Type);
+    public string TimeText(DateTime t) => FormatTime(t);
+    public string CleanText(string s) => SceneLogText(s);
+
+    /// <summary>Sends from a pop-out: to wherever that chat sends (long messages go in parts).</summary>
+    public bool SendFrom(ViewKey view, string text, out string? error)
+    {
+        error = null;
+        text = text.Trim();
+        if (text.Length == 0) return false;
+        var def = view.Channel is { } ch ? Channels.Get(ch) : null;
+        var thread = view.Whisper is { } w ? Store.Thread(w) : null;
+        var pad = view.Pad is { } pid ? plugin.Pads.Get(pid) : null;
+        if (PlanSend(text, def, thread, pad) is not { } p)
+        {
+            error = inputError ?? "You can't send from this chat.";
+            return false;
+        }
+        if (!p.Chunkable)
+        {
+            plugin.Send(p.Prefix + p.Body);
+            return true;
+        }
+        var parts = Chunker.Split(p.Body, System.Text.Encoding.UTF8.GetByteCount(p.Prefix), Config.NumberParts);
+        foreach (var part in parts)
+            plugin.Send(p.Prefix + part);
+        RecordHistory(text);
+        return true;
+    }
+
+    // ------------------------------------------------------------------ new messages line, search, pins
+
+    private readonly Dictionary<ViewKey, DateTime> lastViewedAt = new();
+    private DateTime? newSince;
+    private float newLineY = -1f;
+    private bool searchOpen, searchAll, focusSearch;
+    private string searchText = "";
+
+    private void DrawNewMessagesLine()
+    {
+        newLineY = ImGui.GetCursorPosY();
+        var dl = ImGui.GetWindowDrawList();
+        var p = ImGui.GetCursorScreenPos() + new Vector2(0, 6);
+        var w = ImGui.GetContentRegionAvail().X;
+        var red = T.UnreadBadge;
+        var label = "New";
+        var ls = ImGui.CalcTextSize(label);
+        dl.AddLine(p, p + new Vector2(w - ls.X - 12, 0), U32(red), 1f);
+        dl.AddText(p + new Vector2(w - ls.X, -ls.Y / 2f), U32(red), label);
+        ImGui.Dummy(new Vector2(0, 12));
+    }
+
+    /// <summary>The search row above the messages (Ctrl+F).</summary>
+    private void DrawSearchRow()
+    {
+        if (ImGui.GetIO().KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.F, false) && (hoveredLastFrame || IsTyping))
+        {
+            searchOpen = true;
+            focusSearch = true;
+        }
+        if (!searchOpen)
+            return;
+        ImGui.SetCursorPos(ImGui.GetCursorPos() + new Vector2(16, 6));
+        if (focusSearch)
+        {
+            ImGui.SetKeyboardFocusHere();
+            focusSearch = false;
+        }
+        ImGui.SetNextItemWidth(MathF.Max(120f, ImGui.GetContentRegionAvail().X - 200f));
+        ImGui.InputTextWithHint("##chatsearch", "Search messages and names…", ref searchText, 200);
+        if (ImGui.IsItemFocused() && ImGui.IsKeyPressed(ImGuiKey.Escape))
+            searchOpen = false;
+        ImGui.SameLine();
+        ImGui.Checkbox("All chats##searchall", ref searchAll);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Close##search"))
+        {
+            searchOpen = false;
+            searchText = "";
+        }
+    }
+
+    /// <summary>The messages to show, narrowed down by the search box.</summary>
+    private IReadOnlyList<ChatEntry> ApplySearch(IReadOnlyList<ChatEntry> messages)
+    {
+        var q = searchText.Trim();
+        if (!searchOpen || q.Length == 0)
+            return messages;
+        var source = searchAll ? Store.Everything : messages;
+        return source.Where(e => e.Text.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                 e.Sender.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>Small buttons at the top right of the messages: search, pins, save log; and "jump to new".</summary>
+    private void DrawMessagesToolbar()
+    {
+        var winPos = ImGui.GetWindowPos();
+        var winW = ImGui.GetWindowWidth();
+        var cursor = ImGui.GetCursorPos();
+
+        // Jump back up to where you left off.
+        if (newLineY >= 0 && newLineY < ImGui.GetScrollY())
+        {
+            ImGui.SetCursorScreenPos(winPos + new Vector2(winW / 2f - 80f, 6f));
+            ImGui.PushStyleColor(ImGuiCol.Button, T.UnreadBadge);
+            ImGui.PushStyleColor(ImGuiCol.Text, T.UnreadBadgeText);
+            if (ImGui.SmallButton("Jump to new messages"))
+                ImGui.SetScrollY(MathF.Max(0f, newLineY - 10f));
+            ImGui.PopStyleColor(2);
+        }
+
+        var viewStr = ViewString(Store.Selected);
+        var pins = Config.PinnedMessages.Where(p => p.View == viewStr).OrderBy(p => p.Time).ToList();
+        var size = ImGui.GetFrameHeight();
+        var x = winW - 20f - (size + 4f) * 3;
+        bool Icon(string id, FontAwesomeIcon icon, string tip, bool on = false)
+        {
+            ImGui.SetCursorScreenPos(winPos + new Vector2(x, 6f));
+            x += size + 4f;
+            ImGui.PushStyleColor(ImGuiCol.Button, on ? T.ActionButton : T.ButtonIdle with { W = 0.8f });
+            ImGui.PushStyleColor(ImGuiCol.Text, on ? ReadableOn(T.ActionButton) : T.MutedText);
+            bool clicked;
+            using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+                clicked = ImGui.Button(icon.ToIconString() + "##" + id, new Vector2(size));
+            ImGui.PopStyleColor(2);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
+            return clicked;
+        }
+        if (Icon("tsearch", FontAwesomeIcon.Search, "Search (Ctrl+F)", searchOpen))
+        {
+            searchOpen = !searchOpen;
+            focusSearch = searchOpen;
+        }
+        if (Icon("tpins", FontAwesomeIcon.Thumbtack, pins.Count == 0 ? "Pinned messages (right-click a message to pin it)" : $"Pinned messages ({pins.Count})", pins.Count > 0))
+            ImGui.OpenPopup("##pins");
+        if (Icon("tlog", FontAwesomeIcon.Save, "Save this chat as a log (text file and web page)"))
+            SaveLog();
+
+        ImGui.SetNextWindowSizeConstraints(new Vector2(320, 60), new Vector2(560, 480));
+        if (ImGui.BeginPopup("##pins"))
+        {
+            if (pins.Count == 0)
+                ImGui.TextColored(T.MutedText, "Nothing pinned here. Right-click a message → Pin message.");
+            foreach (var pin in pins)
+            {
+                ImGui.PushID(pin.GetHashCode());
+                ImGui.TextColored(T.MutedText, $"{pin.Time:MMM d, HH:mm}  {pin.Sender}");
+                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 500f);
+                ImGui.TextUnformatted(SceneLogText(pin.Text));
+                ImGui.PopTextWrapPos();
+                if (ImGui.SmallButton("Copy")) ImGui.SetClipboardText(pin.Text);
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Unpin"))
+                {
+                    Config.PinnedMessages.Remove(pin);
+                    Config.Save();
+                }
+                ImGui.Separator();
+                ImGui.PopID();
+            }
+            ImGui.EndPopup();
+        }
+        ImGui.SetCursorPos(cursor);
+    }
+
+    // ------------------------------------------------------------------ notes on people, replies, logs
+
+    private string noteKey = "", noteName = "", noteText = "";
+    private bool openNoteEditor;
+
+    private static string PersonKey(string name, string? world) =>
+        string.IsNullOrEmpty(world) ? name : $"{name}@{world}";
+
+    private void DrawNoteEditor()
+    {
+        if (openNoteEditor)
+        {
+            ImGui.OpenPopup("##personnote");
+            openNoteEditor = false;
+        }
+        if (!ImGui.BeginPopup("##personnote"))
+            return;
+        ImGui.TextColored(T.HeaderText, $"Your note about {noteName}");
+        ImGui.TextColored(T.MutedText, "Only you see this. It shows when you hover their name.");
+        ImGui.InputTextMultiline("##notetext", ref noteText, 2000, new Vector2(320, 110));
+        if (ImGui.Button("Save"))
+        {
+            if (noteText.Trim().Length == 0) Config.PersonNotes.Remove(noteKey);
+            else Config.PersonNotes[noteKey] = noteText.Trim();
+            Config.Save();
+            ImGui.CloseCurrentPopup();
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("Cancel"))
+            ImGui.CloseCurrentPopup();
+        ImGui.EndPopup();
+    }
+
+    /// <summary>Starts a reply that quotes the message, sent where the message came from.</summary>
+    private void ReplyTo(ChatEntry e)
+    {
+        var snippet = SceneLogText(e.Text).Trim();
+        if (snippet.Length > 50) snippet = snippet[..47].TrimEnd() + "…";
+        var quote = $"> {FormatName(e.Sender)}: \u201C{snippet}\u201D ";
+
+        // In ALL, answer in the same channel (just this once).
+        if (Store.Selected.Channel == ChannelId.General && Store.Selected.Whisper == null && Store.Selected.Pad == null)
+        {
+            if (Channels.IsTell(e.Type) && !string.IsNullOrEmpty(e.SenderWorld))
+                TellFromAll($"{e.Sender}@{e.SenderWorld}");
+            else if (Channels.ForType(e.Type) is { } ch && Channels.Get(ch).SendPrefix != null && ch != ChannelId.General)
+                tempChannel = ch;
+        }
+        var rest = Logical(input);
+        input = Wrap(quote + rest);
+        lastHardBreaks = SoftWrap.HardBreaks(Logical(input));
+        ClearPost();
+        ImGuiP.ClearActiveID();
+        refocusInput = true;
+    }
+
+    private static string SceneLogText(string s) =>
+        new string(s.Where(c => c < '\uE000' || c > '\uF8FF').ToArray()).Replace(Plugin.IconSpace, " ");
+
+    /// <summary>Saves what's on screen in this chat as a text file and a web page, then shows them.</summary>
+    public void SaveLog()
+    {
+        var view = Store.Selected;
+        var title = currentPad != null ? currentPad.Name
+            : view.Whisper is { } w ? "Tells with " + ShortName(w)
+            : CurrentFeed(view) is { } f ? f.Name
+            : view.Channel is { } ch ? (ch == ChannelId.General ? "ALL" : Channels.Get(ch).Name)
+            : "Chat";
+        var path = SceneLog.Save(title, shownMessages, Config,
+            e => Config.FindPlayerColor(e.Sender, e.SenderWorld)?.Color ?? T.ColorFor(e.Type),
+            e => Channels.IsTell(e.Type) ? T.TellColor : T.ColorFor(e.Type));
+        if (path == null)
+            ShowInputError("Nothing to save in this chat yet.");
+        else
+            Plugin.ChatGui.Print($"[XIVChatHub] Saved \"{title}\" ({shownMessages.Count} lines) to {path}");
     }
 
     // ------------------------------------------------------------------ game links
@@ -2524,7 +2939,7 @@ public sealed unsafe class ChatWindow : Window
     private LayoutCache GetLayout(string text, List<AlertHit> hits, float width, IReadOnlyList<GameLink>? itemLinks = null)
     {
         var size = ImGui.GetFontSize();
-        var hk = hits.Aggregate(17, (h, x) => h * 31 + x.Start * 7 + x.Length) * 13 + (itemLinks?.Count ?? 0);
+        var hk = (hits.Aggregate(17, (h, x) => h * 31 + x.Start * 7 + x.Length) * 13 + (itemLinks?.Count ?? 0)) * 2 + (rpColorsOn ? 1 : 0);
         if (layoutCache.TryGetValue(text, out var c) && Math.Abs(c.Width - width) < 0.5f && c.FontSize == size && c.HitsKey == hk)
             return c;
         var items = Layout(text, hits, width, itemLinks);
@@ -2565,8 +2980,20 @@ public sealed unsafe class ChatWindow : Window
         if (e != null)
         {
             var hasPerson = !string.IsNullOrEmpty(e.Sender) && !e.Outgoing;
+            if (hasPerson && ImGui.MenuItem("Reply (quote it)"))
+                ReplyTo(e);
             if (ImGui.MenuItem("Copy text"))
                 ImGui.SetClipboardText(e.Text);
+            if (ImGui.MenuItem("Save this chat as a log"))
+                SaveLog();
+            var viewStr = ViewString(Store.Selected);
+            var pinned = Config.PinnedMessages.FirstOrDefault(p => p.View == viewStr && p.Time == e.Time && p.Text == e.Text);
+            if (ImGui.MenuItem(pinned != null ? "Unpin message" : "Pin message"))
+            {
+                if (pinned != null) Config.PinnedMessages.Remove(pinned);
+                else Config.PinnedMessages.Add(new PinnedMessage { View = viewStr, Time = e.Time, Sender = e.Sender, Text = e.Text });
+                Config.Save();
+            }
             if (!string.IsNullOrEmpty(e.Sender) && ImGui.MenuItem("Copy name"))
                 ImGui.SetClipboardText(e.Sender);
             if (hasPerson && !string.IsNullOrEmpty(e.SenderWorld) && ImGui.MenuItem($"Whisper {e.Sender} (open their tab)"))
@@ -2577,6 +3004,21 @@ public sealed unsafe class ChatWindow : Window
             {
                 DrawPlayerMenu(new GameLink { Kind = GameLinkKind.Player, Name = e.Sender, World = string.IsNullOrEmpty(e.SenderWorld) ? null : e.SenderWorld });
                 ImGui.EndMenu();
+            }
+            if (hasPerson && ImGui.MenuItem($"Note about {e.Sender}…"))
+            {
+                noteKey = PersonKey(e.Sender, e.SenderWorld);
+                noteName = e.Sender;
+                noteText = Config.PersonNotes.TryGetValue(noteKey, out var existing) ? existing : "";
+                openNoteEditor = true;
+            }
+            if (hasPerson && ImGui.MenuItem($"Block {e.Sender}"))
+            {
+                var who = PersonKey(e.Sender, e.SenderWorld);
+                if (!Config.BlockedPeople.Contains(who, StringComparer.OrdinalIgnoreCase))
+                    Config.BlockedPeople.Add(who);
+                Config.Save();
+                Plugin.ChatGui.Print($"[XIVChatHub] Blocked {who}. Their new messages won't show (undo in Settings → General → Blocked).");
             }
             if (hasPerson && ImGui.BeginMenu($"Colour for {e.Sender}"))
             {
@@ -2917,7 +3359,17 @@ public sealed unsafe class ChatWindow : Window
                 previewParts = parts;
             }
         }
-        if (barText == null && plugin.PendingSends > 0)
+        // A word count while you write something longer.
+        if (barText == null && Config.ShowWordCount && IsTyping)
+        {
+            var words = Logical(input).Split((char[])[' ', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries).Length;
+            if (words >= 25)
+            {
+                barText = $"{words} words";
+                barColor = T.MutedText;
+            }
+        }
+                if (barText == null && plugin.PendingSends > 0)
         {
             var n = plugin.PendingSends;
             barText = n == 1 ? "Sending… (spacing messages out so the game doesn't drop them)"
@@ -3276,13 +3728,16 @@ public sealed unsafe class ChatWindow : Window
     }
 
     /// <summary>Remember which chat is open, so a reload or update comes back to it.</summary>
+    private static string ViewString(ViewKey view) =>
+        view.Feed is { } fid ? $"f:{fid}"
+        : view.Pad is { } id ? $"p:{id}"
+        : view.Whisper is { } w ? $"w:{w}"
+        : view.Channel is { } c ? $"c:{c}"
+        : "";
+
     private void RememberView(ViewKey view)
     {
-        var key = view.Feed is { } fid ? $"f:{fid}"
-            : view.Pad is { } id ? $"p:{id}"
-            : view.Whisper is { } w ? $"w:{w}"
-            : view.Channel is { } c ? $"c:{c}"
-            : "";
+        var key = ViewString(view);
         if (Config.LastView == key)
             return;
         Config.LastView = key;
@@ -3302,6 +3757,7 @@ public sealed unsafe class ChatWindow : Window
     private void RecordHistory(string text)
     {
         tempChannel = null; // "just this one" is used up
+        newSince = null;    // you've joined in: no "New messages" line any more
         text = text.Trim();
         historyIndex = -1;
         historyShown = null;
@@ -3548,6 +4004,8 @@ public sealed unsafe class ChatWindow : Window
                 ImGui.OpenPopup($"ctx_pad{pad.Id}");
             if (ImGui.BeginPopup($"ctx_pad{pad.Id}"))
             {
+                if (ImGui.MenuItem("Pop out into its own window"))
+                    plugin.OpenPopout(ViewKey.OfPad(pad.Id));
                 if (ImGui.BeginMenu("Rename"))
                 {
                     var name = pad.Name;
@@ -3936,6 +4394,20 @@ public sealed unsafe class ChatWindow : Window
     {
         var q = Logical(input);
 
+        // "/t Ro" → people you know, so names and worlds are spelled right.
+        if (TellNameQuery(q) is { } who && q != dismissedQuery)
+        {
+            if (q == suggestionQuery) return;
+            suggestionQuery = q;
+            var cmd = q[..q.IndexOf(' ')];
+            suggestions = PeopleMatching(who, 20)
+                .Select(p => new CommandSuggestion($"{cmd} {p.Key}", [], p.Where, "Person", Kind: CommandKind.Chat))
+                .ToList();
+            suggestionIndex = 0;
+            suggestionScroll = 0;
+            return;
+        }
+
         // "/isearch dye" → item names (yours first), so you don't have to guess the spelling.
         if (Config.OwnItemSearch && ItemSearchQuery(q) is { } iq && q != dismissedQuery)
         {
@@ -3997,6 +4469,61 @@ public sealed unsafe class ChatWindow : Window
                 return;
         }
         Config.Save();
+    }
+
+    /// <summary>The name being typed after /t or /tell (before the message starts), or null.</summary>
+    private static string? TellNameQuery(string text)
+    {
+        var space = text.IndexOf(' ');
+        if (space < 0) return null;
+        var cmd = text[..space].ToLowerInvariant();
+        if (cmd is not ("/t" or "/tell")) return null;
+        var rest = text[(space + 1)..];
+        if (rest.Length == 0 || rest.StartsWith('<')) return null;
+        // "First Last@World message": stop suggesting once the message has started.
+        var spaces = rest.Count(c => c == ' ');
+        if (spaces >= 2 || (spaces == 1 && rest.Contains('@') && rest.EndsWith(' '))) return null;
+        return rest;
+    }
+
+    /// <summary>Everyone you might want to tell: people you've whispered, your party, people nearby, recent speakers, pad members.</summary>
+    private List<(string Key, string Where)> PeopleMatching(string query, int max)
+    {
+        var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string? name, string? world, string where)
+        {
+            if (string.IsNullOrWhiteSpace(name) || !name.Contains(' ')) return;
+            var key = string.IsNullOrEmpty(world) ? Plugin.NormalizeTellTarget(name) : $"{name}@{world}";
+            found.TryAdd(key, where);
+        }
+        foreach (var t in Store.WhisperOrder) found.TryAdd(t.Key, "you've whispered");
+        try
+        {
+            foreach (var m in Plugin.PartyList)
+                Add(m.Name.TextValue, m.World.ValueNullable?.Name.ExtractText(), "in your party");
+            foreach (var o in Plugin.ObjectTable)
+                if (o is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter pc)
+                    Add(pc.Name.TextValue, pc.HomeWorld.ValueNullable?.Name.ExtractText(), "nearby");
+        }
+        catch { /* not in game */ }
+        lock (Store.Lock)
+            for (var i = Store.PlayerLines.Count - 1; i >= 0 && i >= Store.PlayerLines.Count - 800; i--)
+            {
+                var e = Store.PlayerLines[i];
+                if (!e.FromSelf) Add(e.Sender, e.SenderWorld, "talked recently");
+            }
+        foreach (var pad in plugin.Pads.Pads)
+            foreach (var person in pad.People)
+                found.TryAdd(person, $"in pad {pad.Name}");
+
+        var q = query.Trim();
+        return found
+            .Where(kv => q.Length == 0 || kv.Key.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(kv => kv.Key.StartsWith(q, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+            .Take(max)
+            .Select(kv => (kv.Key, kv.Value))
+            .ToList();
     }
 
     /// <summary>The words after /isearch (or /itemsearch), or null.</summary>

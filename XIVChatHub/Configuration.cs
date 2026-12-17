@@ -102,6 +102,48 @@ public class Configuration : IPluginConfiguration
     /// <summary>/isearch is done by XIVChatHub (item name suggestions, results with where each item is).</summary>
     public bool OwnItemSearch { get; set; } = true;
 
+    /// <summary>Colour "speech", *actions* and ((OOC)) in messages.</summary>
+    public bool RoleplayColors { get; set; } = true;
+
+    /// <summary>Your notes about people (by "Name@World"), shown when you hover their name.</summary>
+    public Dictionary<string, string> PersonNotes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Show "123 words · 2 parts" while you write a longer message.</summary>
+    public bool ShowWordCount { get; set; } = true;
+
+    /// <summary>Flash the game's taskbar button for tells and alerts while you're in another window.</summary>
+    public bool FlashWhenTabbedOut { get; set; } = true;
+
+    /// <summary>Do Not Disturb: no sounds, pop-ups, shakes or flashing.</summary>
+    public bool DoNotDisturb { get; set; }
+    public bool DndLetTellsThrough { get; set; }
+    public bool DndLetAlertsThrough { get; set; }
+    /// <summary>While Do Not Disturb is on, answer tells automatically (once per person every 15 minutes).</summary>
+    public bool AwayReplyEnabled { get; set; }
+    public string AwayReply { get; set; } = "Sorry, I'm busy right now. I'll get back to you soon!";
+
+    /// <summary>Messages you pinned, per chat.</summary>
+    public List<PinnedMessage> PinnedMessages { get; set; } = new();
+
+    /// <summary>Show a "New messages" line where you left off in each chat.</summary>
+    public bool ShowNewMessagesLine { get; set; } = true;
+
+    /// <summary>Hide gil-seller spam in Shout, Yell, Say, Novice Network and tells from strangers.</summary>
+    public bool SpamFilter { get; set; } = true;
+    public List<string> BlockedWords { get; set; } = new();
+    /// <summary>"Name" or "Name@World": nothing they say is shown.</summary>
+    public List<string> BlockedPeople { get; set; } = new();
+    /// <summary>The same line from the same person within 10 minutes shows once, with ×N.</summary>
+    public bool CollapseRepeats { get; set; } = true;
+
+    /// <summary>Pop-out windows that were open (view keys like "w:Name@World").</summary>
+    public List<string> Popouts { get; set; } = new();
+
+    /// <summary>Each character keeps its own settings (pads, alerts, colours, layout…).</summary>
+    public bool PerCharacterSettings { get; set; }
+    /// <summary>Which character's settings are loaded right now.</summary>
+    public string ActiveProfile { get; set; } = "";
+
     /// <summary>Save your chat to disk so updates, reloads and restarts don't wipe it.</summary>
     public bool KeepChatBetweenSessions { get; set; } = true;
 
@@ -342,4 +384,13 @@ public sealed class FeedConfig
         var kind = ChatKinds.ForType((int)e.Type);
         return kind != null ? Shown.Contains(kind.Key) : ShowOther;
     }
+}
+
+/// <summary>A message kept at hand in one chat.</summary>
+public sealed class PinnedMessage
+{
+    public string View { get; set; } = "";
+    public DateTime Time { get; set; }
+    public string Sender { get; set; } = "";
+    public string Text { get; set; } = "";
 }

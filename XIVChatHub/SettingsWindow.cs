@@ -83,6 +83,16 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Lock the chat window (no moving or resizing)", c.LockWindow, v => c.LockWindow = v);
         changed |= Checkbox("Keep the chat behind other plugin windows", c.StayBehindOtherWindows, v => c.StayBehindOtherWindows = v);
         changed |= Checkbox("Keep my chat between updates, reloads and restarts", c.KeepChatBetweenSessions, v => c.KeepChatBetweenSessions = v);
+        {
+            var per = c.PerCharacterSettings;
+            if (ImGui.Checkbox("Each character keeps its own settings (pads, alerts, colours, layout…)", ref per))
+            {
+                c.PerCharacterSettings = per;
+                if (per) plugin.StartCharacterProfiles();
+                changed = true;
+            }
+            Help("Your other characters start with a copy of today's settings the first time you log in on them, then each keeps its own.");
+        }
         Help("Saves a copy of your chat (per character) in the plugin's own folder, and puts it back when XIVChatHub starts. /cl clears it too.");
         changed |= Checkbox("Use the game's chat log position and size (HUD Layout)", c.FollowHudLayout, v => c.FollowHudLayout = v);
         Help("XIVChatHub sits exactly where the game's chat log is in your HUD Layout, at the same size (including your UI scale). " +
@@ -101,6 +111,37 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Suggest commands as I type \"/\"", c.CommandAutocomplete, v => c.CommandAutocomplete = v);
         changed |= Checkbox("Make web links clickable (opens your browser)", c.ClickableLinks, v => c.ClickableLinks = v);
         changed |= Checkbox("Leave the message box after sending (like the game)", c.LeaveBoxAfterSending, v => c.LeaveBoxAfterSending = v);
+        changed |= Checkbox("Show a word count while writing longer messages", c.ShowWordCount, v => c.ShowWordCount = v);
+
+        Section("Less noise");
+        changed |= Checkbox("Hide gil-seller spam (Shout, Yell, Say, Novice Network, tells from strangers)", c.SpamFilter, v => c.SpamFilter = v);
+        changed |= Checkbox("Show repeated lines once, with ×2, ×3…", c.CollapseRepeats, v => c.CollapseRepeats = v);
+        ImGui.TextUnformatted("Blocked words (one per line; lines containing them are hidden):");
+        {
+            var words = string.Join("\n", c.BlockedWords);
+            if (ImGui.InputTextMultiline("##blockedwords", ref words, 4000, new System.Numerics.Vector2(360, 70)))
+            {
+                c.BlockedWords = words.Split('\n').Select(w => w.Trim()).Where(w => w.Length > 0).ToList();
+                changed = true;
+            }
+        }
+        ImGui.TextUnformatted("Blocked people (Name or Name@World, one per line; right-click a message → Block to add):");
+        {
+            var people = string.Join("\n", c.BlockedPeople);
+            if (ImGui.InputTextMultiline("##blockedpeople", ref people, 4000, new System.Numerics.Vector2(360, 70)))
+            {
+                c.BlockedPeople = people.Split('\n').Select(w => w.Trim()).Where(w => w.Length > 0).ToList();
+                changed = true;
+            }
+        }
+        if (ImGui.CollapsingHeader($"Recently hidden ({Spam.RecentlyHidden.Count})"))
+        {
+            lock (Spam.RecentlyHidden)
+                foreach (var line in Enumerable.Reverse(Spam.RecentlyHidden))
+                    ImGui.TextWrapped(line);
+        }
+        changed |= Checkbox("Show a \"New\" line where you left off in each chat", c.ShowNewMessagesLine, v => c.ShowNewMessagesLine = v);
+        changed |= Checkbox("Flash the game's taskbar button for tells and alerts while you're in another window", c.FlashWhenTabbedOut, v => c.FlashWhenTabbedOut = v);
         {
             var gap = c.SendGapMs / 1000f;
             ImGui.SetNextItemWidth(260);
@@ -862,6 +903,8 @@ public sealed class SettingsWindow : Window
     // Appearance
     // =====================================================================================
 
+    private string themeCode = "", themeCodeMessage = "";
+
     private void DrawAppearance()
     {
         var t = C.Theme;
@@ -991,6 +1034,39 @@ public sealed class SettingsWindow : Window
         }
         ImGui.TextDisabled("Applying a preset replaces all the colours below (your text style is kept).");
 
+        // Share a theme as a short code.
+        if (ImGui.Button("Copy my theme as a code"))
+        {
+            var json = Newtonsoft.Json.JsonConvert.SerializeObject(C.Theme);
+            ImGui.SetClipboardText("XCH1:" + Convert.ToBase64String(System.IO.Compression.ZLibStreamHelper.Compress(json)));
+            themeCodeMessage = "Copied. Paste it to a friend; they paste it here and press Use.";
+        }
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(220);
+        ImGui.InputTextWithHint("##themecode", "Paste a theme code", ref themeCode, 20000);
+        ImGui.SameLine();
+        if (ImGui.Button("Use##themecode"))
+        {
+            try
+            {
+                var code = themeCode.Trim();
+                if (!code.StartsWith("XCH1:")) throw new FormatException();
+                var json = System.IO.Compression.ZLibStreamHelper.Decompress(Convert.FromBase64String(code[5..]));
+                var theme = Newtonsoft.Json.JsonConvert.DeserializeObject<Theme>(json) ?? throw new FormatException();
+                C.Theme = theme;
+                C.Save();
+                t = C.Theme;
+                themeCode = "";
+                themeCodeMessage = "Theme applied.";
+            }
+            catch
+            {
+                themeCodeMessage = "That isn't a XIVChatHub theme code.";
+            }
+        }
+        if (themeCodeMessage.Length > 0)
+            ImGui.TextColored(C.Theme.MutedText, themeCodeMessage);
+
         var changed = false;
 
         Section("Backgrounds");
@@ -1058,6 +1134,13 @@ public sealed class SettingsWindow : Window
         changed |= Color("Spelling mistakes", t.SpellError, v => t.SpellError = v);
         changed |= Color("Auto-translate phrases", t.AutoTranslateColor, v => t.AutoTranslateColor = v);
         changed |= Color("Web links", t.LinkColor, v => t.LinkColor = v);
+        changed |= Checkbox("Roleplay colours: \"speech\", *actions*, ((OOC))", C.RoleplayColors, v => C.RoleplayColors = v);
+        if (C.RoleplayColors)
+        {
+            changed |= Color("\"Speech\"", t.RpQuoteColor, v => t.RpQuoteColor = v);
+            changed |= Color("*Actions*", t.RpActionColor, v => t.RpActionColor = v);
+            changed |= Color("((Out of character))", t.RpOocColor, v => t.RpOocColor = v);
+        }
 
         Section("Channels");
         foreach (var def in Channels.All)

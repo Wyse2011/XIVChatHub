@@ -53,6 +53,11 @@ public class Theme
     /// <summary>Colour for web links in chat.</summary>
     public Vector4 LinkColor { get; set; } = new(0.40f, 0.72f, 1f, 1f);
 
+    /// <summary>Roleplay colours: "speech", *actions*, ((out of character)).</summary>
+    public Vector4 RpQuoteColor { get; set; } = new(1f, 0.93f, 0.70f, 1f);
+    public Vector4 RpActionColor { get; set; } = new(0.72f, 0.80f, 1f, 1f);
+    public Vector4 RpOocColor { get; set; } = new(0.60f, 0.62f, 0.66f, 1f);
+
     // Text style
     /// <summary>Draw an outline around all chat text (names, messages, timestamps, the channel bar…).</summary>
     public bool OutlineText { get; set; }

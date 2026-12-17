@@ -14,6 +14,12 @@ public sealed class ChatEntry
     /// <summary>For outgoing tells: who it went to.</summary>
     public string Target { get; init; } = "";
     public string TargetWorld { get; init; } = "";
+    /// <summary>How many more times the same person said exactly this (shown as ×N).</summary>
+    public int Repeats { get; set; }
+    public DateTime LastRepeat { get; set; }
+    /// <summary>The words as the game sent them (to spot repeats).</summary>
+    public string RawText { get; init; } = "";
+
     /// <summary>Game marks shown before the sender's name (party slot number etc.).</summary>
     public string SenderPrefix { get; init; } = "";
     /// <summary>Battle lines: who did it, and who it happened to.</summary>
@@ -320,6 +326,23 @@ public sealed class ChatStore
     }
 
     /// <summary>Empties every channel and drops unpinned whisper tabs.</summary>
+    /// <summary>The same words from the same person, recently, in the same kind of chat.</summary>
+    public ChatEntry? FindRepeat(Dalamud.Game.Text.XivChatType type, string sender, string text, TimeSpan within)
+    {
+        lock (Lock)
+        {
+            var cutoff = DateTime.Now - within;
+            for (var i = Everything.Count - 1; i >= 0 && i >= Everything.Count - 300; i--)
+            {
+                var e = Everything[i];
+                if (e.Time < cutoff && e.LastRepeat < cutoff) break;
+                if (e.Type == type && e.Sender == sender && e.RawText == text)
+                    return e;
+            }
+            return null;
+        }
+    }
+
     /// <summary>After restoring saved chat: put every list back in time order.</summary>
     public void SortByTime()
     {

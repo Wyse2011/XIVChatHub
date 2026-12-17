@@ -26,6 +26,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
     [PluginService] internal static IObjectTable ObjectTable { get; private set; } = null!;
+    [PluginService] internal static IPartyList PartyList { get; private set; } = null!;
     [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;
     [PluginService] internal static IUnlockState UnlockState { get; private set; } = null!;
     [PluginService] internal static ITargetManager TargetManager { get; private set; } = null!;
@@ -99,6 +100,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             RestoreChat();
             RestoreLastView();
+            RestorePopouts();
             ChatGui.ChatMessage += OnChatMessage;
         });
         // New emote (or anything) unlocked, or a different character: refresh command suggestions.
@@ -161,6 +163,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (a.Equals("notes", StringComparison.OrdinalIgnoreCase) || a.Equals("notebook", StringComparison.OrdinalIgnoreCase))
         {
             NotesWindow.Toggle();
+            return;
+        }
+
+        if (a.Equals("dnd", StringComparison.OrdinalIgnoreCase))
+        {
+            Config.DoNotDisturb = !Config.DoNotDisturb;
+            Config.Save();
+            ChatGui.Print($"[XIVChatHub] Do Not Disturb is {(Config.DoNotDisturb ? "on" : "off")}.");
+            return;
+        }
+
+        if (a.Equals("log", StringComparison.OrdinalIgnoreCase))
+        {
+            ChatWindow.SaveLog();
             return;
         }
 
@@ -281,6 +297,22 @@ public sealed unsafe class Plugin : IDalamudPlugin
             whisperKey = string.IsNullOrEmpty(senderWorld) ? senderName : $"{senderName}@{senderWorld}";
         }
 
+        // Spam, blocked words and blocked people: not shown, no sounds.
+        if (Spam.Reason(type, senderName, senderWorld, messageSe.TextValue, sentByMe || outgoing, Config) is { } why)
+        {
+            Spam.Remember($"{time:HH:mm} {senderName}: {messageSe.TextValue}  ({why})");
+            return;
+        }
+
+        // The same thing said again (recruiting shouts…): count it on the earlier line instead.
+        if (Config.CollapseRepeats && !fromHistory && !sentByMe && !outgoing && !Channels.IsTell(type) &&
+            senderName.Length > 0 && Store.FindRepeat(type, senderName, messageSe.TextValue, TimeSpan.FromMinutes(10)) is { } same)
+        {
+            same.Repeats++;
+            same.LastRepeat = time;
+            return;
+        }
+
         // Links, icons and colours are extras: if anything about them fails, keep the plain line.
         IReadOnlyList<GameLink> links;
         string shownText;
@@ -307,6 +339,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Target = outgoing ? senderName : "",
             TargetWorld = outgoing ? senderWorld : "",
             Text = shownText,
+            RawText = messageSe.TextValue,
             Items = links,
             SenderPrefix = SenderMarks(senderSe.TextValue),
             Outgoing = outgoing,
@@ -345,6 +378,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void FireAlert(AlertRule rule, ChatEntry entry)
     {
+        if (Config.DoNotDisturb && !Config.DndLetAlertsThrough)
+            return;
+        if (Config.FlashWhenTabbedOut)
+            WindowFlash.Flash();
         AlertSound.Play(rule);
 
         if (rule.Popup)
@@ -469,6 +506,49 @@ public sealed unsafe class Plugin : IDalamudPlugin
         ChatGui.Print($"[XIVChatHub] Game log at last load: {inLog} lines, {loaded} added, {skipped} unreadable.");
     }
 
+    // ---------------------------------------------------------------- pop-out windows
+
+    private readonly Dictionary<string, PopoutWindow> popouts = new();
+
+    /// <summary>Opens (or brings back) a chat in its own window.</summary>
+    public void OpenPopout(ViewKey view)
+    {
+        var key = ChatWindow.KeyOf(view);
+        if (key.Length == 0) return;
+        if (!popouts.TryGetValue(key, out var win))
+        {
+            win = new PopoutWindow(this, view, key.Replace(':', '_'));
+            popouts[key] = win;
+            WindowSystem.AddWindow(win);
+            if (!Config.Popouts.Contains(key))
+            {
+                Config.Popouts.Add(key);
+                Config.Save();
+            }
+        }
+        win.IsOpen = true;
+    }
+
+    public void ClosePopout(PopoutWindow win)
+    {
+        var key = ChatWindow.KeyOf(win.View);
+        Config.Popouts.Remove(key);
+        Config.Save();
+        // Removed on the next frame (not while it's drawing).
+        Framework.RunOnTick(() =>
+        {
+            if (popouts.Remove(key, out var w))
+                WindowSystem.RemoveWindow(w);
+        });
+    }
+
+    private void RestorePopouts()
+    {
+        foreach (var key in Config.Popouts.ToList())
+            if (ChatWindow.ParseView(key) is { } view)
+                OpenPopout(view);
+    }
+
     public ChatArchive Archive { get; } = new();
     private (int InLog, int Loaded, int Skipped) lastHistoryReport;
     private bool replayingArchive;
@@ -489,6 +569,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (chatRestored || !ClientState.IsLoggedIn || CharacterKey() is not { } who)
             return;
         chatRestored = true;
+        UseCharacterProfile(who);
 
         var savedCount = 0;
         var already = new Dictionary<(int Kind, string Text), List<long>>();
@@ -537,8 +618,61 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ChatGui.PrintError($"[XIVChatHub] {skipped} older chat lines couldn't be read (details in /xllog).");
     }
 
+    private static string ProfilePath(string who) =>
+        Path.Combine(PluginInterface.GetPluginConfigDirectory(), "Profiles",
+            string.Concat(who.Where(c => char.IsLetterOrDigit(c) || c is '@' or '-' or '_')) + ".json");
+
+    /// <summary>
+    /// "Each character keeps its own settings": save the settings of the character you were, and
+    /// load this character's (first time: they start as a copy of the current ones).
+    /// </summary>
+    public void UseCharacterProfile(string who)
+    {
+        if (!Config.PerCharacterSettings || Config.ActiveProfile == who)
+            return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ProfilePath(who))!);
+            if (Config.ActiveProfile.Length > 0)
+                File.WriteAllText(ProfilePath(Config.ActiveProfile), Newtonsoft.Json.JsonConvert.SerializeObject(Config));
+            var path = ProfilePath(who);
+            if (File.Exists(path))
+            {
+                Newtonsoft.Json.JsonConvert.PopulateObject(File.ReadAllText(path), Config,
+                    new Newtonsoft.Json.JsonSerializerSettings { ObjectCreationHandling = Newtonsoft.Json.ObjectCreationHandling.Replace });
+                Config.ApplyDefaults();
+            }
+            Config.PerCharacterSettings = true;
+            Config.ActiveProfile = who;
+            Config.Save();
+            Log.Information($"Using {who}'s XIVChatHub settings");
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Couldn't switch character settings");
+        }
+    }
+
+    /// <summary>Turning per-character settings on: the current settings become this character's.</summary>
+    public void StartCharacterProfiles()
+    {
+        if (CharacterKey() is { } who)
+        {
+            Config.ActiveProfile = who;
+            Config.Save();
+        }
+    }
+
     private void OnLogout(int type, int code)
     {
+        // Keep this character's settings in their own file too.
+        if (Config.PerCharacterSettings && Config.ActiveProfile.Length > 0)
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(ProfilePath(Config.ActiveProfile))!);
+                File.WriteAllText(ProfilePath(Config.ActiveProfile), Newtonsoft.Json.JsonConvert.SerializeObject(Config));
+            }
+            catch (Exception ex) { Log.Warning(ex, "Couldn't save character settings"); }
         Archive.Close();
         chatRestored = false;
     }
@@ -604,6 +738,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         if (Config.IsWhisperMuted(thread.Key))
             return;
+        if (Config.DoNotDisturb)
+        {
+            SendAwayReply(thread.Key);
+            if (!Config.DndLetTellsThrough)
+                return;
+        }
+        if (Config.FlashWhenTabbedOut)
+            WindowFlash.Flash();
         if (Config.OpenOnWhisper)
             ChatWindow.IsOpen = true;
         if (!Config.SoundOnWhisper)
@@ -790,6 +932,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// Sends a message. Messages go out one at a time with a short gap, because the game silently
     /// drops chat that's sent too quickly (e.g. part 2 of a long post right after part 1).
     /// </summary>
+    // Who got an away reply, and when (one every 15 minutes per person).
+    private readonly Dictionary<string, long> awayReplied = new(StringComparer.OrdinalIgnoreCase);
+
+    private void SendAwayReply(string who)
+    {
+        if (!Config.AwayReplyEnabled || string.IsNullOrWhiteSpace(Config.AwayReply))
+            return;
+        var now = Environment.TickCount64;
+        if (awayReplied.TryGetValue(who, out var last) && now - last < 15 * 60_000)
+            return;
+        awayReplied[who] = now;
+        Send($"/tell {who} {Config.AwayReply.Trim()}");
+    }
+
     public void Send(string text)
     {
         lock (sendQueue)

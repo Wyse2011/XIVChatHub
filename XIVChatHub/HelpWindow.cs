@@ -38,6 +38,8 @@ public sealed class HelpWindow : Window
             ("Battle log & feeds", BattleAndFeeds),
             ("Keys & controller", KeysAndController),
             ("Notebook", Notebook),
+            ("Writing & scenes", WritingAndScenes),
+            ("Staying on top of chat", StayingOnTop),
         ];
     }
 
@@ -171,6 +173,30 @@ public sealed class HelpWindow : Window
         Bullets(
             "Put these on a hotbar as macros: /xivchathub next, /xivchathub prev (switch chats), /xivchathub type (start typing).",
             "With Dalamud's gamepad navigation on (Dalamud Settings), you can move between buttons with the d-pad.");
+    }
+
+    private void WritingAndScenes()
+    {
+        Bullets(
+            "\"Speech\", *actions* and ((OOC)) get their own colours (Settings → Appearance).",
+            "Right-click a message → Reply (quote it): quotes it in your box and answers in the same channel.",
+            "Right-click a name → Note about…: only you see it, when you hover their name.",
+            "Save a scene: the save icon at the top right of the messages (or /xivchathub log) writes a text file and a web page of what's on screen.",
+            "A word count shows while you write longer posts.",
+            "Notebook lines can have blanks: {target}, {targetfirst}, {me}, {mefirst}.",
+            "Right-click any chat on the rail → Pop out, to keep it in its own window.");
+    }
+
+    private void StayingOnTop()
+    {
+        Bullets(
+            "A red \"New\" line shows where you left off in each chat; \"Jump to new messages\" takes you there.",
+            "Search (Ctrl+F or the magnifier): this chat, or tick All chats.",
+            "Pin a message (right-click → Pin message); the pin icon lists them.",
+            "Tabbed out? The game's taskbar button flashes for tells and alert words.",
+            "Do Not Disturb (moon button, or /xivchathub dnd): no sounds, pop-ups or flashing. Right-click it to let tells or alerts through, or to answer tells automatically.",
+            "Gil-seller spam is hidden; block words or people in Settings → General. Repeated lines show once with ×N.",
+            "Type /t and part of a name: people you know pop up, spelled right with their world.");
     }
 
     private void Notebook()

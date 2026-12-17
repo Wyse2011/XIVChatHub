@@ -237,6 +237,7 @@ public sealed class NotesWindow : Window
     private void DrawEditor(Note note)
     {
         ImGui.TextColored(T.MutedText, "One thing per line. \"# Heading\" makes a heading; lines starting with \"/\" get a play button to send them.");
+        ImGui.TextColored(T.MutedText, "Blanks: {target} {targetfirst} {me} {mefirst} are filled in when you use a line.");
         var text = note.Text;
         var size = ImGui.GetContentRegionAvail() - new Vector2(0, ImGui.GetFrameHeightWithSpacing());
         if (ImGui.InputTextMultiline("##notetext", ref text, 20000, size))
@@ -310,7 +311,7 @@ public sealed class NotesWindow : Window
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip("Send this now");
                 if (send)
-                    SendNow(text);
+                    SendNow(Fill(text));
                 ImGui.SameLine();
             }
             else
@@ -340,10 +341,26 @@ public sealed class NotesWindow : Window
             if (hovered)
                 ImGui.SetTooltip("Click to put this in your message box" + (isCommand ? " · the play button sends it now" : ""));
             if (clicked)
-                plugin.ChatWindow.SetInputText(text);
+                plugin.ChatWindow.SetInputText(Fill(text));
             ImGui.PopID();
         }
         ImGui.EndChild();
+    }
+
+    /// <summary>
+    /// Blanks in a note: {target} (who you're targeting), {targetfirst} (their first name),
+    /// {me} and {mefirst} (you).
+    /// </summary>
+    private static string Fill(string text)
+    {
+        if (text.IndexOf('{') < 0) return text;
+        var target = Plugin.TargetManager.Target?.Name.TextValue ?? "";
+        var me = Plugin.PlayerState.CharacterName ?? "";
+        static string First(string s) => s.Split(' ')[0];
+        return text.Replace("{target}", target, StringComparison.OrdinalIgnoreCase)
+                   .Replace("{targetfirst}", First(target), StringComparison.OrdinalIgnoreCase)
+                   .Replace("{me}", me, StringComparison.OrdinalIgnoreCase)
+                   .Replace("{mefirst}", First(me), StringComparison.OrdinalIgnoreCase);
     }
 
     private void SendNow(string text)
