@@ -2536,7 +2536,10 @@ public sealed unsafe class ChatWindow : Window
             }
             ImGui.EndPopup();
         }
+        // Back to the end of the messages, with an empty item there: "stick to the bottom"
+        // scrolls to the last item drawn, which must not be these buttons at the top.
         ImGui.SetCursorPos(cursor);
+        ImGui.Dummy(Vector2.Zero);
     }
 
     // ------------------------------------------------------------------ notes on people, replies, logs
