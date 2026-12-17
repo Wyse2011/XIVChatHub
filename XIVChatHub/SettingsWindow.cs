@@ -112,6 +112,7 @@ public sealed class SettingsWindow : Window
         changed |= Checkbox("Make web links clickable (opens your browser)", c.ClickableLinks, v => c.ClickableLinks = v);
         changed |= Checkbox("Leave the message box after sending (like the game)", c.LeaveBoxAfterSending, v => c.LeaveBoxAfterSending = v);
         changed |= Checkbox("Show a word count while writing longer messages", c.ShowWordCount, v => c.ShowWordCount = v);
+        changed |= Checkbox("Drag over message text to highlight and copy part of it", c.SelectableText, v => c.SelectableText = v);
 
         Section("Less noise");
         changed |= Checkbox("Hide gil-seller spam (Shout, Yell, Say, Novice Network, tells from strangers)", c.SpamFilter, v => c.SpamFilter = v);

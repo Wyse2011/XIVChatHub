@@ -193,6 +193,7 @@ public sealed class HelpWindow : Window
             "A red \"New\" line shows where you left off in each chat; \"Jump to new messages\" takes you there.",
             "Search (Ctrl+F or the magnifier): this chat, or tick All chats.",
             "Pin a message (right-click → Pin message); the pin icon lists them.",
+            "Drag over any message to highlight part of it; Ctrl+C (or right-click → Copy selected text) copies it.",
             "Tabbed out? The game's taskbar button flashes for tells and alert words.",
             "Do Not Disturb (moon button, or /xivchathub dnd): no sounds, pop-ups or flashing. Right-click it to let tells or alerts through, or to answer tells automatically.",
             "Gil-seller spam is hidden; block words or people in Settings → General. Repeated lines show once with ×N.",

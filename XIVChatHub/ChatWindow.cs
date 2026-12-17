@@ -925,32 +925,47 @@ public sealed unsafe class ChatWindow : Window
         var now = Environment.TickCount64;
         if (IsTyping) lastTypingTick = now;
 
+        // Ctrl+Right-click on the map (the game's "link this spot in chat").
         var io = ImGui.GetIO();
-        if (io.KeyCtrl && ImGui.IsMouseClicked(ImGuiMouseButton.Right) && now - lastTypingTick < 2000 &&
-            !hoveredLastFrame && GameLinks.MouseOverMap())
+        if (io.KeyCtrl && ImGui.IsMouseClicked(ImGuiMouseButton.Right) && !hoveredLastFrame && GameLinks.MouseOverMap())
         {
             flagBefore = GameLinks.CurrentFlag() is { } f ? (f.Territory, f.Map, f.X, f.Y) : null;
             flagPendingTick = now;
         }
-
         if (flagPendingTick == 0)
             return;
+
+        // Give the game a moment to place its flag, then put it in the box (like the game puts
+        // "<flag>" in its chat box). Opens the box if you weren't typing.
         var flag = GameLinks.CurrentFlag();
         var changed = flag is { } nf && (flagBefore is not { } ob || ob != (nf.Territory, nf.Map, nf.X, nf.Y));
-        if (changed)
+        if (!changed && now - flagPendingTick < 600)
+            return;
+        flagPendingTick = 0;
+
+        var piece = changed
+            ? ChatLinks.Register("Flag: " + flag!.Value.Label, System.Text.Encoding.UTF8.GetBytes("<flag>"))
+            : "<flag>"; // couldn't read the flag: the game fills <flag> in when you send
+
+        // The game may have opened its own chat box with "<flag>" already (and we took it over).
+        var current = Logical(input);
+        var at = current.LastIndexOf("<flag>", StringComparison.OrdinalIgnoreCase);
+        if (at >= 0)
         {
-            flagPendingTick = 0;
-            // <flag> is the game's own text tag: it becomes the real map link when sent.
-            InsertText(ChatLinks.Register("Flag: " + flag!.Value.Label, System.Text.Encoding.UTF8.GetBytes("<flag>")), isCommand: false);
-            refocusInput = true;
+            if (piece != "<flag>")
+            {
+                input = Wrap(current[..at] + piece + current[(at + 6)..]);
+                lastHardBreaks = SoftWrap.HardBreaks(Logical(input));
+                ImGuiP.ClearActiveID();
+                pendingCursorEnd = true;
+            }
         }
-        // Wait a while: if the game shows its map menu instead, choosing "Set Flag" there works too.
-        else if (now - flagPendingTick > 8000)
+        else
         {
-            flagPendingTick = 0;
-            refocusInput = true;
-            ShowInputError("No new flag to link. Right-click the map → Set Flag, then type <flag> (or Ctrl+Right-click again).");
+            InsertText(piece, isCommand: false);
         }
+        IsOpen = true;
+        refocusInput = true;
     }
 
     // ------------------------------------------------------------------ keyboard / controller
@@ -1774,6 +1789,7 @@ public sealed unsafe class ChatWindow : Window
 
     private void DrawMessages(IReadOnlyList<ChatEntry> messages, bool isAll, bool showTags = false)
     {
+        BeginSelectionFrame();
         shownMessages = new List<ChatEntry>(messages.Count);
         newLineY = -1f;
         var battleView = Store.Selected.Channel == ChannelId.Battle && Store.Selected.Whisper == null && Store.Selected.Pad == null;
@@ -1840,6 +1856,7 @@ public sealed unsafe class ChatWindow : Window
             ImGui.PopID();
         }
 
+        EndSelectionFrame();
         DrawMessagesToolbar();
         DrawMessageContextPopup();
         DrawNoteEditor();
@@ -1982,7 +1999,8 @@ public sealed unsafe class ChatWindow : Window
                       (e.Text.Contains("http", StringComparison.OrdinalIgnoreCase) || e.Text.Contains("www.", StringComparison.OrdinalIgnoreCase));
         var hasRp = rpColorsOn && Channels.ForType(e.Type) is not (ChannelId.System or ChannelId.Battle) &&
                     (e.Text.IndexOf('"') >= 0 || e.Text.IndexOf('*') >= 0 || e.Text.IndexOf('\u201C') >= 0 || e.Text.Contains("(("));
-        var custom = ActiveOutline != null || words || hasAt || hasLink || hasRp || e.Items.Count > 0;
+        // With selectable text everything goes through our renderer (it knows where each letter is).
+        var custom = Config.SelectableText || ActiveOutline != null || words || hasAt || hasLink || hasRp || e.Items.Count > 0;
 
         if (rule == null && !custom)
         {
@@ -2207,6 +2225,9 @@ public sealed unsafe class ChatWindow : Window
 
         if (ImGui.IsRectVisible(origin, origin + size))
         {
+            if (Config.SelectableText)
+                HandleTextSelection(text, layout.Items, origin, size, lineH, dl);
+
             // A link of several words hovers (and acts) as one.
             var hoveredLink = -1;
             if (items != null && ImGui.IsWindowHovered() && !suggestionsHovered)
@@ -2322,6 +2343,128 @@ public sealed unsafe class ChatWindow : Window
                 catch (Exception ex) { Plugin.Log.Warning(ex, "Couldn't open link"); }
             }
         }
+    }
+
+    // ------------------------------------------------------------------ selecting text in messages
+
+    private string? selText;          // the message being selected in (by reference)
+    private int selAnchor, selCaret;
+    private bool selDragging, selMoved, clickUsedForSelection;
+    private Vector2 selMouseStart;
+
+    private bool HasTextSelection => selText != null && selAnchor != selCaret;
+
+    private string SelectedText()
+    {
+        if (selText == null) return "";
+        var a = Math.Clamp(Math.Min(selAnchor, selCaret), 0, selText.Length);
+        var b = Math.Clamp(Math.Max(selAnchor, selCaret), 0, selText.Length);
+        return SceneLogText(selText[a..b]);
+    }
+
+    /// <summary>Drag over a message to highlight part of it; Ctrl+C (or right-click → Copy selected text) copies it.</summary>
+    private void HandleTextSelection(string text, List<(string Piece, byte Kind, float X, int Line)> items, Vector2 origin,
+                                     Vector2 size, float lineH, ImDrawListPtr dl)
+    {
+        // Where each piece starts in the text.
+        var offsets = new int[items.Count];
+        var run = 0;
+        for (var i = 0; i < items.Count; i++)
+        {
+            var at = text.IndexOf(items[i].Piece, run, StringComparison.Ordinal);
+            if (at < 0) at = run;
+            offsets[i] = at;
+            run = at + items[i].Piece.Length;
+        }
+
+        int HitChar(Vector2 m)
+        {
+            if (m.Y < origin.Y) return 0;
+            var line = (int)((m.Y - origin.Y) / lineH);
+            int? lastOnLine = null;
+            for (var i = 0; i < items.Count; i++)
+            {
+                if (items[i].Line < line) continue;
+                if (items[i].Line > line) return lastOnLine is { } lo ? offsets[lo] + items[lo].Piece.Length : offsets[i];
+                var x0 = origin.X + items[i].X;
+                var piece = items[i].Piece;
+                if (m.X < x0) return offsets[i];
+                var w = ImGui.CalcTextSize(piece, false, -1f).X;
+                if (m.X <= x0 + w)
+                {
+                    for (var k = 1; k <= piece.Length; k++)
+                    {
+                        var wk = ImGui.CalcTextSize(piece[..k], false, -1f).X;
+                        var wprev = ImGui.CalcTextSize(piece[..(k - 1)], false, -1f).X;
+                        if (m.X < x0 + (wprev + wk) / 2f) return offsets[i] + k - 1;
+                    }
+                    return offsets[i] + piece.Length;
+                }
+                lastOnLine = i;
+            }
+            return text.Length;
+        }
+
+        var mouse = ImGui.GetMousePos();
+        var over = ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(origin, origin + size) && !suggestionsHovered;
+        if (over && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            selText = text;
+            selAnchor = selCaret = HitChar(mouse);
+            selDragging = true;
+            selMoved = false;
+            selMouseStart = mouse;
+            clickUsedForSelection = true;
+        }
+        if (ReferenceEquals(selText, text))
+        {
+            if (selDragging)
+            {
+                if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                {
+                    if (Vector2.Distance(mouse, selMouseStart) > 3f) selMoved = true;
+                    if (selMoved) selCaret = HitChar(mouse);
+                }
+                else
+                {
+                    selDragging = false;
+                    if (!selMoved) selText = null; // a plain click (links still work)
+                }
+            }
+
+            // The highlight, behind the letters.
+            if (selText != null && selAnchor != selCaret)
+            {
+                var a = Math.Min(selAnchor, selCaret);
+                var b = Math.Max(selAnchor, selCaret);
+                var col = U32(T.ActionButton with { W = 0.35f });
+                for (var i = 0; i < items.Count; i++)
+                {
+                    var o = offsets[i];
+                    var piece = items[i].Piece;
+                    if (o + piece.Length <= a || o >= b) continue;
+                    var from = Math.Max(0, a - o);
+                    var to = Math.Min(piece.Length, b - o);
+                    var x0 = origin.X + items[i].X + ImGui.CalcTextSize(piece[..from], false, -1f).X;
+                    var x1 = origin.X + items[i].X + ImGui.CalcTextSize(piece[..to], false, -1f).X;
+                    var y = origin.Y + items[i].Line * lineH;
+                    dl.AddRectFilled(new Vector2(x0, y), new Vector2(x1, y + lineH), col);
+                }
+            }
+        }
+    }
+
+    /// <summary>Start of a frame of messages: a click somewhere else clears the selection.</summary>
+    private void BeginSelectionFrame() => clickUsedForSelection = false;
+
+    private void EndSelectionFrame()
+    {
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !clickUsedForSelection && ImGui.IsWindowHovered())
+            selText = null;
+        // Ctrl+C copies what you highlighted (unless you're selecting inside the message box).
+        if (HasTextSelection && ImGui.GetIO().KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.C, false) &&
+            (!IsTyping || selRawStart == selRawEnd))
+            ImGui.SetClipboardText(SelectedText());
     }
 
     // ------------------------------------------------------------------ for pop-out windows
@@ -2983,6 +3126,8 @@ public sealed unsafe class ChatWindow : Window
         if (e != null)
         {
             var hasPerson = !string.IsNullOrEmpty(e.Sender) && !e.Outgoing;
+            if (HasTextSelection && ImGui.MenuItem("Copy selected text", "Ctrl+C"))
+                ImGui.SetClipboardText(SelectedText());
             if (hasPerson && ImGui.MenuItem("Reply (quote it)"))
                 ReplyTo(e);
             if (ImGui.MenuItem("Copy text"))

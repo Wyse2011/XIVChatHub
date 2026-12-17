@@ -136,6 +136,9 @@ public class Configuration : IPluginConfiguration
     /// <summary>The same line from the same person within 10 minutes shows once, with ×N.</summary>
     public bool CollapseRepeats { get; set; } = true;
 
+    /// <summary>Drag over message text to highlight and copy part of it.</summary>
+    public bool SelectableText { get; set; } = true;
+
     /// <summary>Pop-out windows that were open (view keys like "w:Name@World").</summary>
     public List<string> Popouts { get; set; } = new();
 
