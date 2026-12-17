@@ -268,6 +268,20 @@ public class Theme
     public static Theme Mono() => Make(0x17181A, 0x1E1F22, 0x1A1B1E, 0x26282C, 0x33353A, 0xE4E6EA, 0x8E929A,
         0xFFFFFF, 0x24262A, 0x5865F2, ButtonStyle.Custom, 0x5865F2, 0xFFFFFF, 0x2E3035, channelText: false);
 
+    /// <summary>Solid black, white text, bright yellow highlights: as easy to see as possible.</summary>
+    public static Theme HighContrast()
+    {
+        var t = Make(0x000000, 0x000000, 0x000000, 0x0A0A0A, 0xFFFFFF, 0xFFFFFF, 0xD0D0D0,
+            0xFFFFFF, 0x141414, 0xFFE000, ButtonStyle.Custom, 0xFFE000, 0x000000, 0x333333, alpha: 1f);
+        t.TellColor = Rgb(0xFF9EE0);
+        t.LinkColor = Rgb(0x7FD8FF);
+        t.RpQuoteColor = Rgb(0xFFF59E);
+        t.RpActionColor = Rgb(0xA8D8FF);
+        t.RpOocColor = Rgb(0xC8C8C8);
+        t.UnreadBadge = Rgb(0xFF3B3B);
+        return t;
+    }
+
     public static readonly (string Name, Func<Theme> Make)[] Presets =
     [
         ("Discord Dark", DiscordDark),
@@ -281,6 +295,7 @@ public class Theme
         ("Rose Garden", RoseGarden),
         ("Void (black, see-through)", Void),
         ("Mono (plain buttons)", Mono),
+        ("High contrast (black, white and yellow)", HighContrast),
     ];
 }
 

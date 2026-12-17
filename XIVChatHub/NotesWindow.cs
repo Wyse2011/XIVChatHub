@@ -238,6 +238,7 @@ public sealed class NotesWindow : Window
     {
         ImGui.TextColored(T.MutedText, "One thing per line. \"# Heading\" makes a heading; lines starting with \"/\" get a play button to send them.");
         ImGui.TextColored(T.MutedText, "Blanks: {target} {targetfirst} {me} {mefirst} are filled in when you use a line.");
+        ImGui.TextColored(T.MutedText, "Pin a note and its lines become Ctrl+1…9 while you type (first nine, in order).");
         var text = note.Text;
         var size = ImGui.GetContentRegionAvail() - new Vector2(0, ImGui.GetFrameHeightWithSpacing());
         if (ImGui.InputTextMultiline("##notetext", ref text, 20000, size))
@@ -351,7 +352,7 @@ public sealed class NotesWindow : Window
     /// Blanks in a note: {target} (who you're targeting), {targetfirst} (their first name),
     /// {me} and {mefirst} (you).
     /// </summary>
-    private static string Fill(string text)
+    public static string Fill(string text)
     {
         if (text.IndexOf('{') < 0) return text;
         var target = Plugin.TargetManager.Target?.Name.TextValue ?? "";
@@ -362,6 +363,16 @@ public sealed class NotesWindow : Window
                    .Replace("{me}", me, StringComparison.OrdinalIgnoreCase)
                    .Replace("{mefirst}", First(me), StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>Ctrl+1…9 while typing: the lines of your pinned notes, top to bottom (first nine).</summary>
+    public List<string> QuickLines() =>
+        Notes.Where(n => n.Pinned)
+             .OrderBy(n => n.Title, StringComparer.OrdinalIgnoreCase)
+             .SelectMany(n => n.Text.Replace("\r", "").Split('\n'))
+             .Select(l => l.Trim())
+             .Where(l => l.Length > 0 && !l.StartsWith('#'))
+             .Take(9)
+             .ToList();
 
     private void SendNow(string text)
     {

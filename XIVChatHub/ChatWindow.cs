@@ -239,7 +239,7 @@ public sealed unsafe class ChatWindow : Window
         var unread = Store.TotalUnreadWhispers();
         WindowName = unread > 0 ? $"XIVChatHub  ({unread} unread whisper{(unread == 1 ? "" : "s")})###XIVChatHubMain" : "XIVChatHub###XIVChatHubMain";
 
-        plugin.ChatFont.Ensure(Config.TextSizePx);
+        plugin.ChatFont.Ensure(Config.TextSizePx, Config.ChatFont);
 
         // Locked: no moving, no resizing.
         Flags = Config.LockWindow ? BaseFlags | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize : BaseFlags;
@@ -421,6 +421,7 @@ public sealed unsafe class ChatWindow : Window
 
     public override void Draw()
     {
+        TrackAway();
         lastWinMin = ImGui.GetWindowPos();
         lastWinMax = lastWinMin + ImGui.GetWindowSize();
         hoveredLastFrame = ImGui.IsMouseHoveringRect(lastWinMin, lastWinMax, false) &&
@@ -500,8 +501,10 @@ public sealed unsafe class ChatWindow : Window
                 var selected = Store.Selected == view;
                 var unread = def.Id == ChannelId.General ? 0 : Store.Unread(def.Id);
                 var muted = Config.IsMuted(def.Id);
-                var label = WideRail ? (def.Id == ChannelId.General ? "ALL" : def.Name) : def.Short;
-                var r = RailButton($"ch{def.Id}", label, muted ? $"{def.Name} (muted)" : def.Name,
+                var shown = LinkshellNames.Display(def);
+                var label = WideRail ? (def.Id == ChannelId.General ? "ALL" : shown) : def.Short;
+                var tipName = shown == def.Name ? def.Name : $"{shown} ({def.Name})";
+                var r = RailButton($"ch{def.Id}", label, muted ? $"{tipName} (muted)" : tipName,
                     T.ChannelColor(def.Id), selected, unread, false, 0, muted, Store.Mentions(def.Id),
                     greyed: GposeGreyed(channel: def.Id), draft: HasDraft(view));
 
@@ -1030,6 +1033,19 @@ public sealed unsafe class ChatWindow : Window
     {
         if (!IsTyping) return;
         var io = ImGui.GetIO();
+
+        // Ctrl+1…9: the lines of your pinned Notebook notes.
+        if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift)
+            for (var n = 0; n < 9; n++)
+                if (ImGui.IsKeyPressed(ImGuiKey.Key1 + n, false))
+                {
+                    var lines = plugin.NotesWindow.QuickLines();
+                    if (n < lines.Count)
+                        SetInputText(NotesWindow.Fill(lines[n]));
+                    else
+                        ShowInputError($"No quick line {n + 1}: pin a note in the Notebook and its lines become Ctrl+1…9.");
+                    return;
+                }
 
         // The game's chat keys, while typing in ALL (or a feed).
         if (io.KeyAlt && !io.KeyCtrl && Store.Selected.Channel == ChannelId.General && Store.Selected.Whisper == null && Store.Selected.Pad == null)
@@ -1661,6 +1677,7 @@ public sealed unsafe class ChatWindow : Window
 
         var inputHeight = InputAreaHeight();
         DrawSearchRow();
+        DrawAwaySummary();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(16, 8));
         if (ImGui.BeginChild("##messages", new Vector2(0, -inputHeight), false, ImGuiWindowFlags.AlwaysUseWindowPadding))
         {
@@ -1786,7 +1803,7 @@ public sealed unsafe class ChatWindow : Window
             }
             Title(T.MutedText, "#");
             ImGui.SameLine(0, 4);
-            Title(color, def.Id == ChannelId.General ? "all" : def.Name.ToLowerInvariant().Replace(' ', '-'));
+            Title(color, def.Id == ChannelId.General ? "all" : LinkshellNames.Display(def).ToLowerInvariant().Replace(' ', '-'));
             if (def.Id == ChannelId.General)
                 Sub(T.MutedText, "everything, in one place · typing goes to your game chat channel", 12);
             else if (def.SendPrefix is { Length: > 0 } prefix)
@@ -1795,6 +1812,11 @@ public sealed unsafe class ChatWindow : Window
 
         ImGui.SetCursorScreenPos(p + new Vector2(0, headerHeight + 1));
     }
+
+    // How tall each message was when last drawn, so off-screen ones can be skipped.
+    private readonly record struct BlockKey(float Width, float FontSize, bool StartsGroup, bool NewLine, int Repeats);
+    private sealed record BlockHeight(BlockKey Key, float Height);
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ChatEntry, BlockHeight> blockHeights = new();
 
     /// <summary>What's on screen in the current chat (for saving it as a log).</summary>
     private List<ChatEntry> shownMessages = new();
@@ -1812,7 +1834,12 @@ public sealed unsafe class ChatWindow : Window
             return;
         }
 
+        // What part of the list is on screen (with a margin).
+        var visibleTop = ImGui.GetScrollY() - 400f;
+        var visibleBottom = ImGui.GetScrollY() + ImGui.GetWindowHeight() + 400f;
+
         ChatEntry? prev = null;
+        DateTime? dayPrev = null;
         for (var i = 0; i < messages.Count; i++)
         {
             var e = messages[i];
@@ -1824,6 +1851,13 @@ public sealed unsafe class ChatWindow : Window
             if ((battleView || (isAll && Config.BattleFilterInAll)) && !Battle.Shows(e, Config))
                 continue;
             shownMessages.Add(e);
+            selOrder[e] = shownMessages.Count - 1;
+
+            // A line between days ("Today", "Yesterday", "Mon 14 Dec").
+            var newDay = Config.ShowDaySeparators && (dayPrev == null || dayPrev.Value != e.Time.Date);
+            if (newDay)
+                DrawDaySeparator(e.Time.Date);
+            dayPrev = e.Time.Date;
 
             // Where you left off.
             var newLineHere = false;
@@ -1833,10 +1867,22 @@ public sealed unsafe class ChatWindow : Window
                 DrawNewMessagesLine();
             }
 
-            var startsGroup = newLineHere || !Config.GroupMessages || prev == null || prev.Sender != e.Sender || prev.Type != e.Type ||
+            var startsGroup = newLineHere || newDay || !Config.GroupMessages || prev == null || prev.Sender != e.Sender || prev.Type != e.Type ||
                               prev.Target != e.Target || (e.Time - prev.Time).TotalMinutes > 5 ||
                               string.IsNullOrEmpty(e.Sender);
             prev = e;
+
+            // Off screen? Just leave its space (measured when it was last drawn): long chats stay fast.
+            var blockTop = ImGui.GetCursorPosY();
+            var key = new BlockKey(MathF.Round(ImGui.GetContentRegionAvail().X), ImGui.GetFontSize(), startsGroup, newLineHere, e.Repeats);
+            if (blockHeights.TryGetValue(e, out var known) && known.Key == key &&
+                (blockTop + known.Height < visibleTop || blockTop > visibleBottom))
+            {
+                if (newLineHere) newLineY = blockTop;
+                ImGui.SetCursorPosY(blockTop + known.Height);
+                ImGui.Dummy(Vector2.Zero);
+                continue;
+            }
 
             var pc = PersonColor(e);
 
@@ -1866,6 +1912,7 @@ public sealed unsafe class ChatWindow : Window
                 }
             }
             ImGui.PopID();
+            blockHeights.AddOrUpdate(e, new BlockHeight(key, ImGui.GetCursorPosY() - blockTop));
         }
 
         EndSelectionFrame();
@@ -1939,6 +1986,8 @@ public sealed unsafe class ChatWindow : Window
             if (Config.ShowTimestamps)
             {
                 Label(T.MutedText, FormatTime(e.Time));
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(e.Time.ToString("dddd d MMMM yyyy, HH:mm:ss"));
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(e.Time.ToString("dddd d MMMM yyyy, HH:mm:ss"));
                 ImGui.SameLine(0, 8);
             }
             DrawMessageText(e, channelColor);
@@ -2001,6 +2050,7 @@ public sealed unsafe class ChatWindow : Window
     /// </summary>
     private void DrawMessageText(ChatEntry e, Vector4 color, bool exact = false)
     {
+        drawingEntry = e;
         if (!exact)
             color = Chat(color);
         var rule = e.Alert.Rule;
@@ -2359,25 +2409,85 @@ public sealed unsafe class ChatWindow : Window
 
     // ------------------------------------------------------------------ selecting text in messages
 
-    private string? selText;          // the message being selected in (by reference)
+    // The selection runs from (anchor message, char) to (caret message, char); it can cover many messages.
+    private ChatEntry? selAnchorEntry, selCaretEntry;
     private int selAnchor, selCaret;
     private bool selDragging, selMoved, clickUsedForSelection;
     private Vector2 selMouseStart;
+    private ChatEntry? drawingEntry;
+    private Dictionary<ChatEntry, int> selOrder = new(ReferenceEqualityComparer.Instance);
+    private Dictionary<ChatEntry, int> selOrderPrev = new(ReferenceEqualityComparer.Instance);
 
-    private bool HasTextSelection => selText != null && selAnchor != selCaret;
+    private bool HasTextSelection =>
+        selAnchorEntry != null && selCaretEntry != null && (!ReferenceEquals(selAnchorEntry, selCaretEntry) || selAnchor != selCaret);
+
+    private void ClearTextSelection()
+    {
+        selAnchorEntry = selCaretEntry = null;
+        selDragging = false;
+    }
+
+    private int OrderOf(ChatEntry e) =>
+        selOrder.TryGetValue(e, out var i) ? i : selOrderPrev.TryGetValue(e, out var j) ? j : -1;
+
+    /// <summary>The two ends in reading order: (first message, char) and (last message, char).</summary>
+    private bool SelectionRange(out ChatEntry first, out int firstChar, out ChatEntry last, out int lastChar)
+    {
+        first = last = null!;
+        firstChar = lastChar = 0;
+        if (selAnchorEntry is not { } a || selCaretEntry is not { } c) return false;
+        var ia = OrderOf(a);
+        var ic = OrderOf(c);
+        if (ia < 0 || ic < 0) return false;
+        if (ia < ic || (ia == ic && selAnchor <= selCaret))
+        {
+            (first, firstChar, last, lastChar) = (a, selAnchor, c, selCaret);
+        }
+        else
+        {
+            (first, firstChar, last, lastChar) = (c, selCaret, a, selAnchor);
+        }
+        return true;
+    }
 
     private string SelectedText()
     {
-        if (selText == null) return "";
-        var a = Math.Clamp(Math.Min(selAnchor, selCaret), 0, selText.Length);
-        var b = Math.Clamp(Math.Max(selAnchor, selCaret), 0, selText.Length);
-        return SceneLogText(selText[a..b]);
+        if (!SelectionRange(out var first, out var fc, out var last, out var lc)) return "";
+        var i0 = OrderOf(first);
+        var i1 = OrderOf(last);
+        if (i0 == i1)
+        {
+            var t = first.Text;
+            var a = Math.Clamp(Math.Min(fc, lc), 0, t.Length);
+            var b = Math.Clamp(Math.Max(fc, lc), 0, t.Length);
+            return SceneLogText(t[a..b]);
+        }
+
+        // Several messages: one line each, with who said it.
+        var sb = new System.Text.StringBuilder();
+        for (var i = i0; i <= i1 && i < shownMessages.Count; i++)
+        {
+            var e = shownMessages[i];
+            var t = e.Text;
+            var from = i == i0 ? Math.Clamp(fc, 0, t.Length) : 0;
+            var to = i == i1 ? Math.Clamp(lc, 0, t.Length) : t.Length;
+            if (to <= from) continue;
+            var part = SceneLogText(t[from..to]);
+            if (sb.Length > 0) sb.Append('\n');
+            if (!string.IsNullOrEmpty(e.Sender) && from == 0)
+                sb.Append('[').Append(e.Time.ToString("HH:mm")).Append("] ").Append(ShortName(e.Sender)).Append(": ");
+            sb.Append(part);
+        }
+        return sb.ToString();
     }
 
-    /// <summary>Drag over a message to highlight part of it; Ctrl+C (or right-click → Copy selected text) copies it.</summary>
+    /// <summary>Drag over messages to highlight text, across as many messages as you like; Ctrl+C (or right-click → Copy selected text) copies it.</summary>
     private void HandleTextSelection(string text, List<(string Piece, byte Kind, float X, int Line)> items, Vector2 origin,
                                      Vector2 size, float lineH, ImDrawListPtr dl)
     {
+        var entry = drawingEntry;
+        if (entry == null || !ReferenceEquals(entry.Text, text)) return;
+
         // Where each piece starts in the text.
         var offsets = new int[items.Count];
         var run = 0;
@@ -2392,6 +2502,7 @@ public sealed unsafe class ChatWindow : Window
         int HitChar(Vector2 m)
         {
             if (m.Y < origin.Y) return 0;
+            if (m.Y >= origin.Y + size.Y) return text.Length;
             var line = (int)((m.Y - origin.Y) / lineH);
             int? lastOnLine = null;
             for (var i = 0; i < items.Count; i++)
@@ -2421,58 +2532,75 @@ public sealed unsafe class ChatWindow : Window
         var over = ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(origin, origin + size) && !suggestionsHovered;
         if (over && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
-            selText = text;
+            selAnchorEntry = selCaretEntry = entry;
             selAnchor = selCaret = HitChar(mouse);
             selDragging = true;
             selMoved = false;
             selMouseStart = mouse;
             clickUsedForSelection = true;
         }
-        if (ReferenceEquals(selText, text))
-        {
-            if (selDragging)
-            {
-                if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
-                {
-                    if (Vector2.Distance(mouse, selMouseStart) > 3f) selMoved = true;
-                    if (selMoved) selCaret = HitChar(mouse);
-                }
-                else
-                {
-                    selDragging = false;
-                    if (!selMoved) selText = null; // a plain click (links still work)
-                }
-            }
 
-            // The highlight, behind the letters.
-            if (selText != null && selAnchor != selCaret)
+        // While dragging, the message under the mouse (by height) holds the moving end.
+        if (selDragging && selAnchorEntry != null && ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        {
+            if (Vector2.Distance(mouse, selMouseStart) > 3f) selMoved = true;
+            if (selMoved && mouse.Y >= origin.Y && mouse.Y < origin.Y + size.Y)
             {
-                var a = Math.Min(selAnchor, selCaret);
-                var b = Math.Max(selAnchor, selCaret);
-                var col = U32(T.ActionButton with { W = 0.35f });
-                for (var i = 0; i < items.Count; i++)
-                {
-                    var o = offsets[i];
-                    var piece = items[i].Piece;
-                    if (o + piece.Length <= a || o >= b) continue;
-                    var from = Math.Max(0, a - o);
-                    var to = Math.Min(piece.Length, b - o);
-                    var x0 = origin.X + items[i].X + ImGui.CalcTextSize(piece[..from], false, -1f).X;
-                    var x1 = origin.X + items[i].X + ImGui.CalcTextSize(piece[..to], false, -1f).X;
-                    var y = origin.Y + items[i].Line * lineH;
-                    dl.AddRectFilled(new Vector2(x0, y), new Vector2(x1, y + lineH), col);
-                }
+                selCaretEntry = entry;
+                selCaret = HitChar(mouse);
             }
+        }
+
+        // The highlight, behind the letters.
+        if (!HasTextSelection || !SelectionRange(out var first, out var fc, out var last, out var lc)) return;
+        var me = OrderOf(entry);
+        var i0 = OrderOf(first);
+        var i1 = OrderOf(last);
+        if (me < i0 || me > i1) return;
+        var a = me == i0 ? fc : 0;
+        var b = me == i1 ? lc : text.Length;
+        if (b <= a) return;
+        var col = U32(T.ActionButton with { W = 0.35f });
+        for (var i = 0; i < items.Count; i++)
+        {
+            var o = offsets[i];
+            var piece = items[i].Piece;
+            if (o + piece.Length <= a || o >= b) continue;
+            var from = Math.Max(0, a - o);
+            var to = Math.Min(piece.Length, b - o);
+            var x0 = origin.X + items[i].X + ImGui.CalcTextSize(piece[..from], false, -1f).X;
+            var x1 = origin.X + items[i].X + ImGui.CalcTextSize(piece[..to], false, -1f).X;
+            var y = origin.Y + items[i].Line * lineH;
+            dl.AddRectFilled(new Vector2(x0, y), new Vector2(x1, y + lineH), col);
         }
     }
 
     /// <summary>Start of a frame of messages: a click somewhere else clears the selection.</summary>
-    private void BeginSelectionFrame() => clickUsedForSelection = false;
+    private void BeginSelectionFrame()
+    {
+        clickUsedForSelection = false;
+        (selOrderPrev, selOrder) = (selOrder, selOrderPrev);
+        selOrder.Clear();
+    }
 
     private void EndSelectionFrame()
     {
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !clickUsedForSelection && ImGui.IsWindowHovered())
-            selText = null;
+            ClearTextSelection();
+        if (selDragging && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        {
+            selDragging = false;
+            if (!selMoved) ClearTextSelection(); // a plain click (links still work)
+        }
+        // Dragging past the top or bottom: scroll so you can keep selecting.
+        if (selDragging && selMoved)
+        {
+            var my = ImGui.GetMousePos().Y;
+            var top = ImGui.GetWindowPos().Y;
+            var bottom = top + ImGui.GetWindowHeight();
+            if (my < top + 20) ImGui.SetScrollY(ImGui.GetScrollY() - 12f);
+            else if (my > bottom - 20) ImGui.SetScrollY(ImGui.GetScrollY() + 12f);
+        }
         // Ctrl+C copies what you highlighted (unless you're selecting inside the message box).
         if (HasTextSelection && ImGui.GetIO().KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.C, false) &&
             (!IsTyping || selRawStart == selRawEnd))
@@ -2525,7 +2653,7 @@ public sealed unsafe class ChatWindow : Window
         view.Pad is { } pid ? plugin.Pads.Get(pid)?.Name ?? "Pad"
         : view.Whisper is { } w ? "@" + ShortName(w)
         : CurrentFeed(view) is { } f ? f.Name
-        : view.Channel is { } ch ? (ch == ChannelId.General ? "ALL" : Channels.Get(ch).Name)
+        : view.Channel is { } ch ? (ch == ChannelId.General ? "ALL" : LinkshellNames.Display(Channels.Get(ch)))
         : "Chat";
 
     public Vector4 NameColorFor(ChatEntry e) => PersonColor(e)?.Color ?? T.ColorFor(e.Type);
@@ -2566,6 +2694,87 @@ public sealed unsafe class ChatWindow : Window
     private float newLineY = -1f;
     private bool searchOpen, searchAll, focusSearch;
     private string searchText = "";
+
+    // ---- "While you were away"
+    private DateTime? awayStart;
+    private DateTime? summarySince;
+    private List<(string Label, ViewKey View)> awayItems = new();
+
+    /// <summary>Notices when you leave the game for a while, and sums up what came in when you're back.</summary>
+    private void TrackAway()
+    {
+        if (!Config.ShowAwaySummary) return;
+        var fg = WindowFlash.GameIsForeground();
+        if (!fg)
+        {
+            awayStart ??= DateTime.Now;
+            return;
+        }
+        if (awayStart is not { } since) return;
+        awayStart = null;
+        if (DateTime.Now - since < TimeSpan.FromMinutes(2)) return;
+        BuildAwaySummary(since);
+    }
+
+    private void BuildAwaySummary(DateTime since)
+    {
+        var items = new List<(string, ViewKey)>();
+        lock (Store.Lock)
+        {
+            var recent = Store.Everything.Where(e => e.Time >= since && !e.FromSelf).ToList();
+            foreach (var g in recent.Where(e => Channels.IsTell(e.Type) && !e.Outgoing)
+                                    .GroupBy(e => string.IsNullOrEmpty(e.SenderWorld) ? e.Sender : $"{e.Sender}@{e.SenderWorld}"))
+                items.Add(($"{g.Count()} {(g.Count() == 1 ? "tell" : "tells")} from {ShortName(g.Key)}", ViewKey.OfWhisper(g.Key)));
+            foreach (var g in recent.Where(e => e.Alert.Rule != null && !Channels.IsTell(e.Type))
+                                    .GroupBy(e => Channels.ForType(e.Type)))
+                if (g.Key is { } ch)
+                    items.Add(($"{g.Count()} {(g.Count() == 1 ? "alert" : "alerts")} in {LinkshellNames.Display(Channels.Get(ch))}", ViewKey.Of(ch)));
+        }
+        if (items.Count == 0) return;
+        awayItems = items;
+        summarySince = since;
+    }
+
+    private void DrawAwaySummary()
+    {
+        if (summarySince is not { } since || awayItems.Count == 0) return;
+        ImGui.SetCursorPos(ImGui.GetCursorPos() + new Vector2(16, 6));
+        var mins = (int)(DateTime.Now - since).TotalMinutes;
+        Label(T.ActionButton, $"While you were away ({(mins >= 60 ? $"{mins / 60} h {mins % 60} min" : $"{mins} min")}):");
+        foreach (var (label, view) in awayItems.ToList())
+        {
+            ImGui.SameLine(0, 8);
+            if (ImGui.SmallButton(label + "##away" + label))
+            {
+                Store.Select(view);
+                awayItems.Remove((label, view));
+            }
+        }
+        ImGui.SameLine(0, 12);
+        if (ImGui.SmallButton("Dismiss##away"))
+        {
+            summarySince = null;
+            awayItems.Clear();
+        }
+    }
+
+    private void DrawDaySeparator(DateTime day)
+    {
+        var today = DateTime.Today;
+        var label = day == today ? "Today" : day == today.AddDays(-1) ? "Yesterday"
+                  : day.Year == today.Year ? day.ToString("ddd d MMM") : day.ToString("ddd d MMM yyyy");
+        ImGui.Dummy(new Vector2(0, 4));
+        var dl = ImGui.GetWindowDrawList();
+        var p = ImGui.GetCursorScreenPos();
+        var w = ImGui.GetContentRegionAvail().X;
+        var ls = ImGui.CalcTextSize(label);
+        var mid = p.Y + ls.Y / 2f;
+        var cx = p.X + w / 2f;
+        dl.AddLine(new Vector2(p.X, mid), new Vector2(cx - ls.X / 2f - 8, mid), U32(T.Divider), 1f);
+        dl.AddLine(new Vector2(cx + ls.X / 2f + 8, mid), new Vector2(p.X + w, mid), U32(T.Divider), 1f);
+        dl.AddText(new Vector2(cx - ls.X / 2f, p.Y), U32(T.MutedText), label);
+        ImGui.Dummy(new Vector2(0, ls.Y + 2));
+    }
 
     private void DrawNewMessagesLine()
     {
@@ -2643,7 +2852,7 @@ public sealed unsafe class ChatWindow : Window
         var viewStr = ViewString(Store.Selected);
         var pins = Config.PinnedMessages.Where(p => p.View == viewStr).OrderBy(p => p.Time).ToList();
         var size = ImGui.GetFrameHeight();
-        var x = winW - 20f - (size + 4f) * 3;
+        var x = winW - 20f - (size + 4f) * 4;
         bool Icon(string id, FontAwesomeIcon icon, string tip, bool on = false)
         {
             ImGui.SetCursorScreenPos(winPos + new Vector2(x, 6f));
@@ -2664,8 +2873,54 @@ public sealed unsafe class ChatWindow : Window
         }
         if (Icon("tpins", FontAwesomeIcon.Thumbtack, pins.Count == 0 ? "Pinned messages (right-click a message to pin it)" : $"Pinned messages ({pins.Count})", pins.Count > 0))
             ImGui.OpenPopup("##pins");
+        var drafts = Config.SavedDrafts.Where(d => d.View == viewStr).OrderByDescending(d => d.Saved).ToList();
+        if (Icon("tdrafts", FontAwesomeIcon.FileAlt, drafts.Count == 0 ? "Saved drafts (keep unfinished posts for later)" : $"Saved drafts ({drafts.Count})", drafts.Count > 0))
+            ImGui.OpenPopup("##drafts");
         if (Icon("tlog", FontAwesomeIcon.Save, "Save this chat as a log (text file and web page)"))
             SaveLog();
+
+        ImGui.SetNextWindowSizeConstraints(new Vector2(320, 60), new Vector2(560, 480));
+        if (ImGui.BeginPopup("##drafts"))
+        {
+            var current = Logical(input).Trim();
+            ImGui.BeginDisabled(current.Length == 0);
+            if (ImGui.Button("Save what's in the box as a draft"))
+            {
+                Config.SavedDrafts.Add(new SavedDraft { View = viewStr, Text = current });
+                Config.Save();
+            }
+            ImGui.EndDisabled();
+            ImGui.Separator();
+            if (drafts.Count == 0)
+                ImGui.TextColored(T.MutedText, "No saved drafts in this chat.");
+            foreach (var d in drafts)
+            {
+                ImGui.PushID(d.GetHashCode());
+                var preview = d.Text.Replace('\n', ' ');
+                if (preview.Length > 70) preview = preview[..67] + "…";
+                ImGui.TextColored(T.MutedText, $"{d.Saved:MMM d, HH:mm} · {d.Text.Split((char[])[' ', '\n'], StringSplitOptions.RemoveEmptyEntries).Length} words");
+                ImGui.TextUnformatted(preview);
+                if (ImGui.SmallButton("Use"))
+                {
+                    // Keep what you had in the box too, so nothing is lost.
+                    if (current.Length > 0 && current != d.Text.Trim())
+                        Config.SavedDrafts.Add(new SavedDraft { View = viewStr, Text = current });
+                    Config.SavedDrafts.Remove(d);
+                    Config.Save();
+                    SetInputText(d.Text);
+                    ImGui.CloseCurrentPopup();
+                }
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Delete"))
+                {
+                    Config.SavedDrafts.Remove(d);
+                    Config.Save();
+                }
+                ImGui.Separator();
+                ImGui.PopID();
+            }
+            ImGui.EndPopup();
+        }
 
         ImGui.SetNextWindowSizeConstraints(new Vector2(320, 60), new Vector2(560, 480));
         if (ImGui.BeginPopup("##pins"))
@@ -2763,7 +3018,7 @@ public sealed unsafe class ChatWindow : Window
         var title = currentPad != null ? currentPad.Name
             : view.Whisper is { } w ? "Tells with " + ShortName(w)
             : CurrentFeed(view) is { } f ? f.Name
-            : view.Channel is { } ch ? (ch == ChannelId.General ? "ALL" : Channels.Get(ch).Name)
+            : view.Channel is { } ch ? (ch == ChannelId.General ? "ALL" : LinkshellNames.Display(Channels.Get(ch)))
             : "Chat";
         var path = SceneLog.Save(title, shownMessages, Config,
             e => Config.FindPlayerColor(e.Sender, e.SenderWorld)?.Color ?? T.ColorFor(e.Type),
@@ -3487,7 +3742,7 @@ public sealed unsafe class ChatWindow : Window
         else if (def!.Id == ChannelId.General && tempChannel is { } th) hint = $"Message #{Channels.Get(th).Name.ToLowerInvariant().Replace(' ', '-')} (just this one)";
         else if (def.Id == ChannelId.General && allTellTarget != null) hint = $"Tell @{ShortName(allTellTarget)} (from ALL)";
         else if (def.Id == ChannelId.General) hint = GameActiveChannelHint();
-        else if (def.SendPrefix != null) hint = $"Message #{def.Name.ToLowerInvariant().Replace(' ', '-')}";
+        else if (def.SendPrefix != null) hint = $"Message #{LinkshellNames.Display(def).ToLowerInvariant().Replace(' ', '-')}";
         else hint = "You can't send messages here — type a /command or pick another channel";
 
         var logical = Logical(input);
@@ -5137,7 +5392,7 @@ public sealed unsafe class ChatWindow : Window
             {
                 var d = Channels.Get(id);
                 ImGui.PushStyleColor(ImGuiCol.Text, T.ChannelColor(id));
-                if (ImGui.MenuItem(d.Name))
+                if (ImGui.MenuItem(LinkshellNames.Display(d)))
                 {
                     allTellTarget = null;
                     SwitchChannel(id, ViewKey.Of(ChannelId.General));
@@ -5276,7 +5531,7 @@ public sealed unsafe class ChatWindow : Window
         if (ch is not { } id)
             return "Message your active game channel, or type a /command";
         var def = Channels.Get(id);
-        return $"Message #{def.Name.ToLowerInvariant().Replace(' ', '-')}";
+        return $"Message #{LinkshellNames.Display(def).ToLowerInvariant().Replace(' ', '-')}";
     }
 
     /// <summary>The game channel its own chat box is set to (null for tells or unknown).</summary>

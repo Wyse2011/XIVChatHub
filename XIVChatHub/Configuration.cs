@@ -139,6 +139,18 @@ public class Configuration : IPluginConfiguration
     /// <summary>Drag over message text to highlight and copy part of it.</summary>
     public bool SelectableText { get; set; } = true;
 
+    /// <summary>A "Today / Yesterday / Mon 14 Dec" line between days.</summary>
+    public bool ShowDaySeparators { get; set; } = true;
+
+    /// <summary>Font for chat text (easier-to-read options included).</summary>
+    public ChatFontChoice ChatFont { get; set; } = ChatFontChoice.Default;
+
+    /// <summary>Drafts you saved for later, per chat.</summary>
+    public List<SavedDraft> SavedDrafts { get; set; } = new();
+
+    /// <summary>After you've been away from the game a while, sum up what you missed.</summary>
+    public bool ShowAwaySummary { get; set; } = true;
+
     /// <summary>Pop-out windows that were open (view keys like "w:Name@World").</summary>
     public List<string> Popouts { get; set; } = new();
 
@@ -396,4 +408,12 @@ public sealed class PinnedMessage
     public DateTime Time { get; set; }
     public string Sender { get; set; } = "";
     public string Text { get; set; } = "";
+}
+
+/// <summary>An unfinished message kept for later.</summary>
+public sealed class SavedDraft
+{
+    public string View { get; set; } = "";
+    public string Text { get; set; } = "";
+    public DateTime Saved { get; set; } = DateTime.Now;
 }

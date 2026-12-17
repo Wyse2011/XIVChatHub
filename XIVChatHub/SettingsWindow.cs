@@ -142,6 +142,7 @@ public sealed class SettingsWindow : Window
                     ImGui.TextWrapped(line);
         }
         changed |= Checkbox("Show a \"New\" line where you left off in each chat", c.ShowNewMessagesLine, v => c.ShowNewMessagesLine = v);
+        changed |= Checkbox("After 2+ minutes away from the game, sum up the tells and alerts you missed", c.ShowAwaySummary, v => c.ShowAwaySummary = v);
         changed |= Checkbox("Flash the game's taskbar button for tells and alerts while you're in another window", c.FlashWhenTabbedOut, v => c.FlashWhenTabbedOut = v);
         {
             var gap = c.SendGapMs / 1000f;
@@ -316,6 +317,7 @@ public sealed class SettingsWindow : Window
         Section("Messages");
         changed |= Checkbox("Show timestamps", c.ShowTimestamps, v => c.ShowTimestamps = v);
         changed |= Checkbox("24-hour clock", c.Use24HourClock, v => c.Use24HourClock = v);
+        changed |= Checkbox("Show a line between days (Today, Yesterday…)", c.ShowDaySeparators, v => c.ShowDaySeparators = v);
         changed |= Checkbox("Server time (like the game's \"/chatlog time server\")", c.ServerTimeStamps, v => c.ServerTimeStamps = v);
         changed |= Checkbox("Group messages from the same person", c.GroupMessages, v => c.GroupMessages = v);
         ImGui.TextDisabled("Choose what appears in the ALL feed on the \"ALL feed\" tab.");
@@ -909,6 +911,18 @@ public sealed class SettingsWindow : Window
     private void DrawAppearance()
     {
         var t = C.Theme;
+
+        Section("Font");
+        {
+            var fc = (int)C.ChatFont;
+            ImGui.SetNextItemWidth(320);
+            if (ImGui.Combo("##chatfont", ref fc, ["Normal (Dalamud's font)", "Atkinson Hyperlegible (made for easy reading)", "OpenDyslexic (weighted letters)"], 3))
+            {
+                C.ChatFont = (ChatFontChoice)fc;
+                C.Save();
+            }
+            ImGui.TextDisabled("Only the Latin alphabet in the easier-to-read fonts; other scripts show in the normal font's place as boxes.");
+        }
 
         Section("Text size");
         var size = TextFont.Resolve(C.TextSizePx);

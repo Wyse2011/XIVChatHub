@@ -184,7 +184,9 @@ public sealed class HelpWindow : Window
             "Save a scene: the save icon at the top right of the messages (or /xivchathub log) writes a text file and a web page of what's on screen.",
             "A word count shows while you write longer posts.",
             "Notebook lines can have blanks: {target}, {targetfirst}, {me}, {mefirst}.",
-            "Right-click any chat on the rail → Pop out, to keep it in its own window.");
+            "Right-click any chat on the rail → Pop out, to keep it in its own window.",
+            "Saved drafts (page icon, top right of the messages): keep unfinished posts for later, several per chat.",
+            "Ctrl+1…9 while typing: the lines of your pinned Notebook notes.");
     }
 
     private void StayingOnTop()
@@ -193,7 +195,10 @@ public sealed class HelpWindow : Window
             "A red \"New\" line shows where you left off in each chat; \"Jump to new messages\" takes you there.",
             "Search (Ctrl+F or the magnifier): this chat, or tick All chats.",
             "Pin a message (right-click → Pin message); the pin icon lists them.",
-            "Drag over any message to highlight part of it; Ctrl+C (or right-click → Copy selected text) copies it.",
+            "Drag over messages to highlight text, across as many messages as you like (drag past the edge to scroll); Ctrl+C (or right-click → Copy selected text) copies it, with names and times when it covers several.",
+            "Back after 2+ minutes away from the game? A line sums up the tells and alerts you missed; click one to go there.",
+            "Lines between days; hover any time for the full date. Linkshells show their real names.",
+            "Easier reading: Settings → Appearance has Atkinson Hyperlegible and OpenDyslexic fonts and a High contrast theme.",
             "Tabbed out? The game's taskbar button flashes for tells and alert words.",
             "Do Not Disturb (moon button, or /xivchathub dnd): no sounds, pop-ups or flashing. Right-click it to let tells or alerts through, or to answer tells automatically.",
             "Gil-seller spam is hidden; block words or people in Settings → General. Repeated lines show once with ×N.",
@@ -206,7 +211,8 @@ public sealed class HelpWindow : Window
         Bullets(
             "File notes under a heading, like a partner's name. Pin the ones you use most.",
             "Click Edit to write; one thing per line; \"# Heading\" makes a heading.",
-            "Click any line to put it in your message box; lines starting with / get a play button that sends them.");
+            "Click any line to put it in your message box; lines starting with / get a play button that sends them.",
+            "Pinned notes' lines become Ctrl+1…9 while you type (first nine; headings skipped).");
     }
 
     private void GettingStarted()

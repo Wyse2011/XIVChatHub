@@ -38,6 +38,7 @@
   <ItemGroup>
     <None Include="XIVChatHub.json" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="Resources\*.txt" />
+    <EmbeddedResource Include="Resources\*.ttf" />
   </ItemGroup>
 
 </Project>
