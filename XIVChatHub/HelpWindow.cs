@@ -162,6 +162,10 @@ public sealed class HelpWindow : Window
             "Page Up / Page Down: scroll the chat. Ctrl+Home / Ctrl+End: top / newest.",
             "Ctrl+Tab / Ctrl+Shift+Tab (while typing): next / previous chat on the rail.",
             "Alt+Up / Alt+Down (typing in ALL): change the game channel ALL sends to. The button left of the box does the same.",
+            "The game's chat keys work while typing in ALL: Alt+S Say, Alt+P Party, Alt+F FC, Alt+C Alliance, Alt+Y Yell, Alt+H Shout, Alt+L / Alt+Shift+L Linkshells: for just your next message.",
+            "Alt+R: reply to your last tell; press again to go through the people you've talked to.",
+            "Map open while typing: Ctrl+Right-click a spot to put a flag link in your message.",
+            "/chatlog name, time, fontsize and call also change XIVChatHub's matching settings.",
             "Tab: auto-translate. /s, /p, /fc… on their own: switch channel. /cl: clear the chat.");
         Head("Controller");
         Bullets(

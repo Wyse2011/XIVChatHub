@@ -274,6 +274,7 @@ public sealed class SettingsWindow : Window
         Section("Messages");
         changed |= Checkbox("Show timestamps", c.ShowTimestamps, v => c.ShowTimestamps = v);
         changed |= Checkbox("24-hour clock", c.Use24HourClock, v => c.Use24HourClock = v);
+        changed |= Checkbox("Server time (like the game's \"/chatlog time server\")", c.ServerTimeStamps, v => c.ServerTimeStamps = v);
         changed |= Checkbox("Group messages from the same person", c.GroupMessages, v => c.GroupMessages = v);
         ImGui.TextDisabled("Choose what appears in the ALL feed on the \"ALL feed\" tab.");
         var max = c.MaxMessagesPerChannel;

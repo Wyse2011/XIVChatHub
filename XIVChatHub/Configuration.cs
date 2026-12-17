@@ -149,6 +149,8 @@ public class Configuration : IPluginConfiguration
 
     public bool ShowTimestamps { get; set; } = true;
     public bool Use24HourClock { get; set; } = true;
+    /// <summary>Timestamps in server time (UTC) instead of your computer's time, like "/chatlog time server".</summary>
+    public bool ServerTimeStamps { get; set; }
 
     /// <summary>Group consecutive messages from the same sender under one header, like Discord.</summary>
     public bool GroupMessages { get; set; } = true;

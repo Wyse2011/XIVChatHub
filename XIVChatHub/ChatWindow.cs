@@ -875,6 +875,49 @@ public sealed unsafe class ChatWindow : Window
         return new FooterResult(clicked && !disabled, active && !disabled);
     }
 
+    // ------------------------------------------------------------------ Ctrl+Right-click on the map
+
+    private long lastTypingTick;
+    private long flagPendingTick;
+    private (uint, uint, float, float)? flagBefore;
+
+    /// <summary>
+    /// Like the game: while you're typing, Ctrl+Right-click on the map links that spot in your
+    /// message. The game places its flag there; we pick that flag up and put it in the box.
+    /// </summary>
+    private void HandleFlagLinking()
+    {
+        var now = Environment.TickCount64;
+        if (IsTyping) lastTypingTick = now;
+
+        var io = ImGui.GetIO();
+        if (io.KeyCtrl && ImGui.IsMouseClicked(ImGuiMouseButton.Right) && now - lastTypingTick < 2000 &&
+            !hoveredLastFrame && GameLinks.MouseOverMap())
+        {
+            flagBefore = GameLinks.CurrentFlag() is { } f ? (f.Territory, f.Map, f.X, f.Y) : null;
+            flagPendingTick = now;
+        }
+
+        if (flagPendingTick == 0)
+            return;
+        var flag = GameLinks.CurrentFlag();
+        var changed = flag is { } nf && (flagBefore is not { } ob || ob != (nf.Territory, nf.Map, nf.X, nf.Y));
+        if (changed)
+        {
+            flagPendingTick = 0;
+            // <flag> is the game's own text tag: it becomes the real map link when sent.
+            InsertText(ChatLinks.Register("Flag: " + flag!.Value.Label, System.Text.Encoding.UTF8.GetBytes("<flag>")), isCommand: false);
+            refocusInput = true;
+        }
+        // Wait a while: if the game shows its map menu instead, choosing "Set Flag" there works too.
+        else if (now - flagPendingTick > 8000)
+        {
+            flagPendingTick = 0;
+            refocusInput = true;
+            ShowInputError("No new flag to link. Right-click the map → Set Flag, then type <flag> (or Ctrl+Right-click again).");
+        }
+    }
+
     // ------------------------------------------------------------------ keyboard / controller
 
     /// <summary>Every chat on the rail, top to bottom (for Ctrl+Tab and "/xivchathub next").</summary>
@@ -916,10 +959,51 @@ public sealed unsafe class ChatWindow : Window
     /// Ctrl+Tab / Ctrl+Shift+Tab: next / previous chat on the rail.
     /// Alt+Up / Alt+Down (in ALL): cycle the game channel ALL sends to, like the game's "cycle chat mode".
     /// </summary>
+    // Alt+S / Alt+P…: the channel for just the next message (the game's "temporarily switch chat mode").
+    private ChannelId? tempChannel;
+    private int replyCycle;
+    private int lsCycle;
+
     private void HandleViewKeys()
     {
         if (!IsTyping) return;
         var io = ImGui.GetIO();
+
+        // The game's chat keys, while typing in ALL (or a feed).
+        if (io.KeyAlt && !io.KeyCtrl && Store.Selected.Channel == ChannelId.General && Store.Selected.Whisper == null && Store.Selected.Pad == null)
+        {
+            ChannelId? pick = null;
+            if (ImGui.IsKeyPressed(ImGuiKey.S, false)) pick = ChannelId.Say;
+            else if (ImGui.IsKeyPressed(ImGuiKey.H, false)) pick = ChannelId.Shout;
+            else if (ImGui.IsKeyPressed(ImGuiKey.P, false)) pick = ChannelId.Party;
+            else if (ImGui.IsKeyPressed(ImGuiKey.Y, false)) pick = ChannelId.Yell;
+            else if (ImGui.IsKeyPressed(ImGuiKey.F, false)) pick = ChannelId.FreeCompany;
+            else if (ImGui.IsKeyPressed(ImGuiKey.C, false)) pick = ChannelId.Alliance;
+            else if (ImGui.IsKeyPressed(ImGuiKey.L, false))
+            {
+                var shells = Enumerable.Range(0, 8).Select(i => ChannelId.Ls1 + i).Where(Store.HasActivity).ToList();
+                if (shells.Count == 0) shells.Add(ChannelId.Ls1);
+                lsCycle = ((lsCycle + (io.KeyShift ? -1 : 1)) % shells.Count + shells.Count) % shells.Count;
+                pick = shells[lsCycle];
+            }
+            else if (ImGui.IsKeyPressed(ImGuiKey.R, false))
+            {
+                // Reply, pressing again cycles through the people you've talked to.
+                var people = Store.WhisperOrder.OrderByDescending(t => t.LastActivity).Select(t => t.Key).ToList();
+                if (people.Count > 0)
+                {
+                    replyCycle = allTellTarget == null ? 0 : (replyCycle + 1) % people.Count;
+                    tempChannel = null;
+                    TellFromAll(people[replyCycle]);
+                }
+                return;
+            }
+            if (pick is { } pc)
+            {
+                tempChannel = tempChannel == pc ? null : pc; // press again to cancel
+                return;
+            }
+        }
         if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Tab, false))
         {
             CycleView(io.KeyShift ? -1 : 1);
@@ -2776,6 +2860,7 @@ public sealed unsafe class ChatWindow : Window
 
         if (pad != null) return (PadSendPrefix(pad), text, true, "");
         if (thread != null) return ($"/tell {thread.Key} ", text, true, "");
+        if (def?.Id == ChannelId.General && tempChannel is { } tc && Channels.Get(tc).SendPrefix is { } tp) return (tp, text, true, "");
         if (def?.Id == ChannelId.General && allTellTarget != null) return ($"/tell {allTellTarget} ", text, true, "");
         if (def?.SendPrefix != null) return (def.SendPrefix, text, true, "");
         return null;
@@ -2797,7 +2882,8 @@ public sealed unsafe class ChatWindow : Window
             : "This chat can't be sent while in GPose";
         else if (pad != null) hint = $"Message ({PadSendLabel(pad)}) from {pad.Name}";
         else if (thread != null) hint = $"Message @{thread.Name}";
-        else if (def!.Id == ChannelId.General && allTellTarget != null) hint = $"Tell @{ShortName(allTellTarget)} (from ALL)";
+        else if (def!.Id == ChannelId.General && tempChannel is { } th) hint = $"Message #{Channels.Get(th).Name.ToLowerInvariant().Replace(' ', '-')} (just this one)";
+        else if (def.Id == ChannelId.General && allTellTarget != null) hint = $"Tell @{ShortName(allTellTarget)} (from ALL)";
         else if (def.Id == ChannelId.General) hint = GameActiveChannelHint();
         else if (def.SendPrefix != null) hint = $"Message #{def.Name.ToLowerInvariant().Replace(' ', '-')}";
         else hint = "You can't send messages here — type a /command or pick another channel";
@@ -2931,6 +3017,7 @@ public sealed unsafe class ChatWindow : Window
         UpdateSuggestions();
         HandleHistoryKeys();
         HandleViewKeys();
+        HandleFlagLinking();
         // Esc in an empty box while telling from ALL: back to the normal channel.
         if (IsTyping && allTellTarget != null && suggestions.Count == 0 && Logical(input).Length == 0 &&
             ImGui.IsKeyPressed(ImGuiKey.Escape))
@@ -3042,6 +3129,10 @@ public sealed unsafe class ChatWindow : Window
             input = "";
             return;
         }
+
+        // /chatlog name|time|fontsize|call: change XIVChatHub's matching settings too.
+        if (text.StartsWith("/chatlog ", StringComparison.OrdinalIgnoreCase))
+            ApplyChatlogCommand(text[9..].Trim());
 
         // /isearch: XIVChatHub's own item search (with where things are).
         if (Config.OwnItemSearch && ItemSearchQuery(text) is { } searchFor)
@@ -3210,6 +3301,7 @@ public sealed unsafe class ChatWindow : Window
     /// <summary>Remembers what you sent, like the game's chat box does.</summary>
     private void RecordHistory(string text)
     {
+        tempChannel = null; // "just this one" is used up
         text = text.Trim();
         historyIndex = -1;
         historyShown = null;
@@ -3872,6 +3964,41 @@ public sealed unsafe class ChatWindow : Window
         suggestionScroll = 0;
     }
 
+    /// <summary>The game's /chatlog settings, mirrored in XIVChatHub (the command still goes to the game).</summary>
+    private void ApplyChatlogCommand(string args)
+    {
+        var a = args.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (a.Length == 0) return;
+        switch (a[0].ToLowerInvariant())
+        {
+            case "name" when a.Length > 1 && int.TryParse(a[1], out var n) && n is >= 0 and <= 3:
+                Config.NameFormat = (NameFormat)n;
+                break;
+            case "time":
+                var last = a[^1].ToLowerInvariant();
+                if (last == "12") Config.Use24HourClock = false;
+                else if (last == "24") Config.Use24HourClock = true;
+                else if (last == "server") Config.ServerTimeStamps = true;
+                else if (last == "local") Config.ServerTimeStamps = false;
+                else if (last == "on") Config.ShowTimestamps = true;
+                else if (last == "off") Config.ShowTimestamps = false;
+                else Config.ShowTimestamps = !Config.ShowTimestamps; // "/chatlog time 1" toggles
+                break;
+            case "fontsize" when a.Length > 1 && float.TryParse(a[^1], out var px) && px is >= 8 and <= 48:
+                Config.TextSizePx = px;
+                break;
+            case "call" when a.Length > 1:
+                var v = a[1].ToLowerInvariant();
+                if (v == "on") Config.SoundOnWhisper = true;
+                else if (v == "off") Config.SoundOnWhisper = false;
+                else if (v == "t") Config.SoundOnWhisper = !Config.SoundOnWhisper;
+                break;
+            default:
+                return;
+        }
+        Config.Save();
+    }
+
     /// <summary>The words after /isearch (or /itemsearch), or null.</summary>
     private static string? ItemSearchQuery(string text)
     {
@@ -4285,7 +4412,12 @@ public sealed unsafe class ChatWindow : Window
     {
         string label;
         Vector4 col;
-        if (allTellTarget != null)
+        if (tempChannel is { } tcp)
+        {
+            label = Channels.Get(tcp).Short + "*";
+            col = T.ChannelColor(tcp);
+        }
+        else if (allTellTarget != null)
         {
             label = "@" + ShortName(allTellTarget).Split(' ')[0];
             col = T.TellColor;
@@ -4428,6 +4560,8 @@ public sealed unsafe class ChatWindow : Window
         if (def.Id != ChannelId.General)
             return T.ChannelColor(def.Id);
 
+        if (tempChannel is { } tcc)
+            return T.ChannelColor(tcc);
         if (allTellTarget != null)
             return T.TellColor;
         // ALL sends to the game's active channel, so match that.
@@ -4650,7 +4784,12 @@ public sealed unsafe class ChatWindow : Window
         Config.Save();
     }
 
-    private string FormatTime(DateTime t) => Config.Use24HourClock ? t.ToString("HH:mm") : t.ToString("h:mm tt");
+    private string FormatTime(DateTime t)
+    {
+        // "Server time" in the game is UTC.
+        if (Config.ServerTimeStamps) t = t.ToUniversalTime();
+        return Config.Use24HourClock ? t.ToString("HH:mm") : t.ToString("h:mm tt");
+    }
 
     private static uint U32(Vector4 c) => ImGui.ColorConvertFloat4ToU32(c);
 

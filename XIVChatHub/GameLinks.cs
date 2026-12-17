@@ -214,6 +214,45 @@ public static unsafe class GameLinks
         return (new System.Numerics.Vector2(addon->X, addon->Y), new System.Numerics.Vector2(w, h), addon->Scale);
     }
 
+    // ------------------------------------------------------------------ map flag
+
+    /// <summary>The flag on your map right now: where, and a label like "Mist (10.2, 11.5)".</summary>
+    public static (uint Territory, uint Map, float X, float Y, string Label)? CurrentFlag()
+    {
+        try
+        {
+            var agent = AgentMap.Instance();
+            if (agent == null || agent->FlagMarkerCount == 0)
+                return null;
+            var f = agent->FlagMapMarkers[0];
+            var link = new Dalamud.Game.Text.SeStringHandling.Payloads.MapLinkPayload(f.TerritoryId, f.MapId, (int)(f.XFloat * 1000), (int)(f.YFloat * 1000));
+            var label = $"{link.PlaceName} ({link.XCoord:0.0}, {link.YCoord:0.0})";
+            return (f.TerritoryId, f.MapId, f.XFloat, f.YFloat, label);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Debug(ex, "Couldn't read the map flag");
+            return null;
+        }
+    }
+
+    /// <summary>Is the mouse over the game's map window?</summary>
+    public static bool MouseOverMap()
+    {
+        foreach (var name in new[] { "AreaMap", "_NaviMap" })
+        {
+            var a = (AtkUnitBase*)Plugin.GameGui.GetAddonByName(name).Address;
+            if (a == null || !a->IsVisible) continue;
+            var origin = Dalamud.Bindings.ImGui.ImGui.GetMainViewport().Pos;
+            var min = origin + new System.Numerics.Vector2(a->X, a->Y);
+            var max = min + new System.Numerics.Vector2(a->GetScaledWidth(true), a->GetScaledHeight(true));
+            var m = Dalamud.Bindings.ImGui.ImGui.GetMousePos();
+            if (m.X >= min.X && m.X < max.X && m.Y >= min.Y && m.Y < max.Y)
+                return true;
+        }
+        return false;
+    }
+
     // ------------------------------------------------------------------ players
 
     /// <summary>The player if they're near you (needed to target, examine or see their plate).</summary>
