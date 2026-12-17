@@ -236,6 +236,13 @@ public static unsafe class GameLinks
         }
     }
 
+    /// <summary>Is the game's big map open?</summary>
+    public static bool MapOpen()
+    {
+        var a = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("AreaMap").Address;
+        return a != null && a->IsVisible;
+    }
+
     /// <summary>Is the mouse over the game's map window?</summary>
     public static bool MouseOverMap()
     {

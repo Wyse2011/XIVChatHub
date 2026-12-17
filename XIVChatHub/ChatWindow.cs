@@ -920,18 +920,29 @@ public sealed unsafe class ChatWindow : Window
     /// Like the game: while you're typing, Ctrl+Right-click on the map links that spot in your
     /// message. The game places its flag there; we pick that flag up and put it in the box.
     /// </summary>
+    private bool rightWasDown;
+
+    /// <summary>
+    /// Called every game frame (not just when the chat draws): Ctrl+Right-click on the open map
+    /// puts the flag in your message, like the game's own chat box. Read straight from Windows,
+    /// because a click on the game's map doesn't reach XIVChatHub's window.
+    /// </summary>
+    public void WatchForFlagClick()
+    {
+        var down = WindowFlash.IsDown(WindowFlash.RightButton);
+        var pressed = down && !rightWasDown;
+        rightWasDown = down;
+        if (!pressed || !WindowFlash.IsDown(WindowFlash.Control) || !GameLinks.MapOpen() || !WindowFlash.GameIsForeground())
+            return;
+        flagBefore = GameLinks.CurrentFlag() is { } f ? (f.Territory, f.Map, f.X, f.Y) : null;
+        flagPendingTick = Environment.TickCount64;
+        Plugin.Log.Debug("Ctrl+Right-click on the map: waiting for the flag");
+    }
+
     private void HandleFlagLinking()
     {
         var now = Environment.TickCount64;
         if (IsTyping) lastTypingTick = now;
-
-        // Ctrl+Right-click on the map (the game's "link this spot in chat").
-        var io = ImGui.GetIO();
-        if (io.KeyCtrl && ImGui.IsMouseClicked(ImGuiMouseButton.Right) && !hoveredLastFrame && GameLinks.MouseOverMap())
-        {
-            flagBefore = GameLinks.CurrentFlag() is { } f ? (f.Territory, f.Map, f.X, f.Y) : null;
-            flagPendingTick = now;
-        }
         if (flagPendingTick == 0)
             return;
 
@@ -942,6 +953,7 @@ public sealed unsafe class ChatWindow : Window
         if (!changed && now - flagPendingTick < 600)
             return;
         flagPendingTick = 0;
+        Plugin.Log.Debug(changed ? $"Flag placed: {flag!.Value.Label}" : "Flag not readable; using <flag>");
 
         var piece = changed
             ? ChatLinks.Register("Flag: " + flag!.Value.Label, System.Text.Encoding.UTF8.GetBytes("<flag>"))

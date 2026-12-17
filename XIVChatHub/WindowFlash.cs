@@ -20,6 +20,16 @@ public static class WindowFlash
     [DllImport("user32.dll")] private static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+
+    /// <summary>Is this key or mouse button held right now (read straight from Windows)?</summary>
+    public static bool IsDown(int virtualKey)
+    {
+        try { return (GetAsyncKeyState(virtualKey) & 0x8000) != 0; }
+        catch { return false; }
+    }
+
+    public const int RightButton = 0x02, Control = 0x11;
 
     private const uint FLASHW_ALL = 3, FLASHW_TIMERNOFG = 12;
 

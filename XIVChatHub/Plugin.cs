@@ -1073,6 +1073,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         PumpSendQueue();
         UpdateChatReady();
+        if (ChatReady)
+            ChatWindow.WatchForFlagClick();
         if (ChatReady && !chatRestored)
             RestoreChat(); // loaded at the title screen: fill in once you're in
         Archive.SaveOccasionally();
